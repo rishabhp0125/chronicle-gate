@@ -1,0 +1,31 @@
+# Credentials / local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+secrets/
+# Generated output
+bin/
+obj/
+node_modules/
+dist/
+build/
+coverage/
+TestResults/
+playwright-report/
+test-results/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.example.tfvars
+.vscode/
+.DS_Store
+*.log
+# Runtime state; never commit potentially sensitive traces
+data/
+recordings/
+exports/
