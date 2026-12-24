@@ -1,0 +1,39 @@
+name: Setup toolchain preflight
+on:
+  push:
+    paths:
+      - .github/workflows/toolchain-preflight.yml
+  pull_request:
+    paths:
+      - .github/workflows/toolchain-preflight.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-toolchain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Git and working tree
+        run: |
+          git --version
+          git rev-parse HEAD
+          git status --short
+      - name: Verify Node and Python runtimes
+        run: |
+          node --version
+          npm --version
+          python3 --version
+          node -e "require('node:assert/strict').equal(2+2,4)"
+          python3 -c 'assert 2+2 == 4'
+      - name: Build and run a disposable .NET smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet --info
+          temp="$(mktemp -d)"
+          dotnet new console --output "$temp/check" --no-restore
+          dotnet restore "$temp/check" --ignore-failed-sources
+          dotnet build "$temp/check" --no-restore
+          dotnet run --project "$temp/check" --no-build
