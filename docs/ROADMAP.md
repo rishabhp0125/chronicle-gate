@@ -1,4 +1,4 @@
-# 15-day release roadmap — ChronicleGate (December 24–January 7)
+# 21-day internal release + 9-day validation buffer — ChronicleGate (December 24–January 22)
 
 Status: both independent scheduled setup preflights verified; implementation authorized upon merge of the unlock PR. The table is a prioritized work plan, not work already performed. A meaningful issue/PR per scoped item; tasks advance only after setup verification and owner approval. The lead selects non-overlapping scopes; assigned subagents return test results to lead.
 
@@ -30,7 +30,9 @@ Version 1 core prioritizes policy, tracing, state/replay/fault scenarios, demo a
 
 ## Day-by-day execution target (EST)
 
-Owner approved the shorter schedule and a fully functional live $0 release target on December 24, 2026. Day 1 already has CG-01a merged (gateway liveness, contracts and CI); continue from the actual Git checkpoint. These are timeboxed targets, not acceptance claims; no unchecked work becomes complete by date alone. Do not drop required scope or change architecture without explicit approval. Use small parallel non-overlapping issue scopes and one integrator for migrations/contracts. Pull forward tests, security checks and deployment readiness rather than waiting until the last run.
+Owner approved a 21-day internal feature-complete, tested and live target (January 13, 2027), with nine additional days through January 22 for quality, deployment, remaining approved work and release verification, on December 24, 2026. Day 1 already has CG-01a merged (gateway liveness, contracts and CI); continue from the actual Git checkpoint. These are timeboxed targets, not acceptance claims; no unchecked work becomes complete by date alone. Do not drop required scope or change architecture without explicit approval. Use small parallel non-overlapping issue scopes and one integrator for migrations/contracts. Pull forward tests, security checks and deployment readiness rather than waiting until the last run.
+
+The original Day 1–15 sequence remains an aggressive stretch plan, including the early hosting checkpoints, not a deadline that overrides quality. Pull work forward as dependencies allow; Days 16–21 close any remaining approved core work and Days 22–30 are reserved for testing/deployment hardening, unresolved work, and conditional extensions where feasible. If everything passes earlier, release earlier; do not create filler work. Date targets are not guaranteed and do not reduce product scope.
 
 | Day | Date | Critical outcome |
 |---|---|---|
@@ -48,7 +50,22 @@ Owner approved the shorter schedule and a fully functional live $0 release targe
 | 12 | Jan 4 | Public demo guided/open journeys and grounded findings; exports/API/SDK docs; evaluate all required scenarios and security boundaries. |
 | 13 | Jan 5 | Both frontend/backend public URLs targeted; actual fresh-session demo smoke, health and budget verification; fix blocked core features first. |
 | 14 | Jan 6 | Quality freeze: Playwright, xUnit, Testcontainers, contract/security, k6 bounded measurements, Trivy; repair defects; document evidence and free-profile limitations. |
-| 15 | Jan 7 | Release gate, fresh public smoke, quota/billing proof, reproducible full local profile, walkthrough and actual release/resume evidence. |
+| 15 | Jan 7 | Stretch preliminary release gate, fresh public smoke, quota/billing proof, reproducible full local profile, walkthrough and actual release/resume evidence. |
+| 16 | Jan 8 | Resolve any remaining core policy, identity and lineage acceptance gaps; verify migrations, authorization and data handling. |
+| 17 | Jan 9 | Close replay/branching/fault and deterministic scenario acceptance gaps; integration regression. |
+| 18 | Jan 10 | Finish required console, reporting, incident and scenario testing workflows; audit traceability. |
+| 19 | Jan 11 | End-to-end acceptance across all six scenarios, all required roles, full local profile and public candidate; address defects. |
+| 20 | Jan 12 | Verify required deployment, synthetic demo isolation, load/security, quota and recovery; close remaining core gaps. |
+| 21 | Jan 13 | Internal feature-complete, tested and live target; acceptance matrix with evidence and explicit remaining blockers. |
+| 22 | Jan 14 | Fresh regression and dependency/security review; triage any required gaps immediately. |
+| 23 | Jan 15 | Failure recovery, deterministic replay and tenant boundary stress tests; fix reproducible defects. |
+| 24 | Jan 16 | Public demo reliability, deployment recovery and quota checks; validate integration example. |
+| 25 | Jan 17 | Cross-browser/accessibility and load validation within free limits; repair issues. |
+| 26 | Jan 18 | Complete conditional extensions only where verified available within $0 and core remains stable; otherwise record limitations. |
+| 27 | Jan 19 | Final acceptance matrix and docs/SDK/export reproducibility; close outstanding core issues. |
+| 28 | Jan 20 | Release candidate freeze; repeat CI, actual fresh public smoke, budget and security checks. |
+| 29 | Jan 21 | Fix release-blocking defects, verify clean user walkthrough and deployment evidence. |
+| 30 | Jan 22 | Final verified release target: actual public endpoints, acceptance evidence, tagged release, accurate portfolio summary and any unmet requirements. |
 
 ### Release critical path and $0 guardrail
 
@@ -56,4 +73,4 @@ Owner approved the shorter schedule and a fully functional live $0 release targe
 - Candidates remain Cloudflare Pages, free Render consolidated backend, and Neon/Supabase free PostgreSQL; full local Compose retains RabbitMQ/Redis, with bounded documented public fallbacks. Official provider docs: https://render.com/docs/free, https://developers.cloudflare.com/pages/platform/limits/, https://neon.com/docs/introduction/plans, https://supabase.com/pricing. Render's free instance hours are shared at workspace level and outbound transfer may incur overage with payment details; verify an enforceable no-charge configuration and combined limits at deployment. Never use keep-alive tricks, paid dependencies, or unbounded services; stop safely at quota. $0 hosting across both projects is mandatory.
 - Live release means real public frontend **and** API, isolated synthetic data, six real demo scenarios, validated policy/trace/lineage/replay/fault flows, and actual fresh-session tests (not static placeholders). Keep acceptance requirements in [ACCEPTANCE.md](ACCEPTANCE.md) unchanged. Deploy only within owner-authorized verified-free access and scope; if credentials/consent/billing controls are unavailable, stop and report the exact blocker.
 - Optional extensions remain conditional on core quality and confirmed free resources, as originally specified (optional LLM, deep nested branches, advanced lineage, Kubernetes/Terraform execution). Implement them in remaining capacity if possible, never at the cost of required behavior, test integrity, privacy/safety, or $0.
-- End every run with actual PRs/commits, test results, blockers, next task and forecast versus Jan 7. Escalate material schedule risk that day, not on release day. If a required item is unshipped, mark it explicitly and request approval for any scope changes; no claim of complete/live without evidence. Expenditure $0 remains hard even if deployment is blocked.
+- End every run with actual PRs/commits, test results, blockers, next task and forecast versus Jan 13 internal target and Jan 22 final target. Escalate material schedule risk that day, not on release day. If a required item is unshipped, mark it explicitly and request approval for any scope changes; no claim of complete/live without evidence. Expenditure $0 remains hard even if deployment is blocked.
