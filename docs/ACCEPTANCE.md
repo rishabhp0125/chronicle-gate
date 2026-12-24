@@ -2,13 +2,13 @@
 
 ## Setup gate (before product implementation)
 
-- [ ] Separate project repository and development context confirmed.
-- [ ] README, AGENTS, spec, architecture, roadmap, acceptance and workflow tracked in remote.
-- [ ] All 38 approved product decisions preserved.
-- [ ] Verify GitHub identity/read/write without exposing any token; genuine planning commit/issue visible.
-- [ ] Scheduled execution context can read repository; verify actual run and its output.
-- [ ] No product feature source, cloud resource, spend commitment or unrequested paid plan created.
-- [ ] Lead reports blockers and explicitly requests owner authorization before changing setup lock.
+- [x] Separate project repository and development context confirmed.
+- [x] README, AGENTS, spec, architecture, roadmap, acceptance and workflow tracked in remote.
+- [x] All 38 approved product decisions preserved.
+- [x] Verify GitHub identity/read/write without exposing any token; genuine planning commit/issue visible.
+- [x] Scheduled execution context can read repository; verify actual run and its output.
+- [x] No product feature source, cloud resource, spend commitment or unrequested paid plan created.
+- [x] Owner conditionally authorized on December 24; both scheduled preflights and actual CI confirmed before proposing the unlock. See [setup evidence](SETUP_STATUS.md).
 
 ## Release gate
 

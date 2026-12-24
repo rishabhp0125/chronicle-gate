@@ -37,4 +37,4 @@ Public demo uses per-session isolation with bounded requests, replay sizes, conc
 - tests/{unit,integration,security,e2e,performance}
 - docs / .github/workflows
 
-Setup intentionally creates no feature source or executable configuration.
+Setup intentionally created no feature source; implementation starts after the verified unlock.

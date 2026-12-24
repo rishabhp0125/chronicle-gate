@@ -1,6 +1,6 @@
 # Planned implementation backlog and milestones
 
-Status: setup locked. The table is a prioritized work plan, not work already performed. A meaningful issue/PR per scoped item; tasks advance only after setup verification and owner approval. The lead selects non-overlapping scopes; assigned subagents return test results to lead.
+Status: both independent scheduled setup preflights verified; implementation authorized upon merge of the unlock PR. The table is a prioritized work plan, not work already performed. A meaningful issue/PR per scoped item; tasks advance only after setup verification and owner approval. The lead selects non-overlapping scopes; assigned subagents return test results to lead.
 
 | Phase | ID | Deliverable | Owner scope / dependencies | Verify |
 |---|---|---|---|---|
