@@ -1,0 +1,28 @@
+name: Infrastructure container smoke
+on:
+  push:
+    paths:
+      - 'infrastructure/docker/**'
+      - 'tests/integration/infrastructure-smoke.sh'
+      - 'apps/api-gateway/**'
+      - 'packages/shared-contracts/**'
+      - '.github/workflows/infrastructure-ci.yml'
+  pull_request:
+    paths:
+      - 'infrastructure/docker/**'
+      - 'tests/integration/infrastructure-smoke.sh'
+      - 'apps/api-gateway/**'
+      - 'packages/shared-contracts/**'
+      - '.github/workflows/infrastructure-ci.yml'
+permissions:
+  contents: read
+jobs:
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Docker Compose
+        run: docker compose version
+      - name: Run actual local and consolidated container smoke
+        run: bash tests/integration/infrastructure-smoke.sh

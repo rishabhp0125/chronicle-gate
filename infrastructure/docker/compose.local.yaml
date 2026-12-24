@@ -1,0 +1,64 @@
+services:
+  gateway:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Gateway.Dockerfile
+    environment:
+      ChronicleGate__Profile: local
+    ports:
+      - "127.0.0.1:${CG_GATEWAY_PORT:-5083}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    mem_limit: 256m
+    security_opt:
+      - no-new-privileges:true
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: chronicle_gate
+      POSTGRES_DB: chronicle_gate
+      POSTGRES_PASSWORD: ${CG_POSTGRES_PASSWORD:?Set CG_POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+    mem_limit: 512m
+  broker:
+    image: rabbitmq:4.1-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: chronicle_gate
+      RABBITMQ_DEFAULT_PASS: ${CG_RABBITMQ_PASSWORD:?Set CG_RABBITMQ_PASSWORD}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 768m
+  cache:
+    image: redis:7.4-alpine
+    environment:
+      REDIS_PASSWORD: ${CG_REDIS_PASSWORD:?Set CG_REDIS_PASSWORD}
+    command:
+      - sh
+      - -ec
+      - 'exec redis-server --requirepass "$$REDIS_PASSWORD" --maxmemory 64mb --maxmemory-policy noeviction --appendonly no --save ""'
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli --raw ping | grep -qx PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    mem_limit: 128m
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
