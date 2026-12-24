@@ -1,0 +1,14 @@
+# Local-only smoke profile, not a cloud deployment. Database/worker/cache
+# integration must be implemented and verified before public deployment.
+services:
+  gateway:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Gateway.Dockerfile
+    environment:
+      ChronicleGate__Profile: consolidated
+    ports:
+      - "127.0.0.1:${CG_GATEWAY_PORT:-5083}:8080"
+    mem_limit: 256m
+    security_opt:
+      - no-new-privileges:true

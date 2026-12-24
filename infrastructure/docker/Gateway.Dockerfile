@@ -1,0 +1,17 @@
+# Build context: repository root. See the Dockerfile-specific allowlist.
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+COPY packages/shared-contracts/ChronicleGate.Contracts.csproj packages/shared-contracts/
+COPY apps/api-gateway/ChronicleGate.Gateway.csproj apps/api-gateway/
+RUN dotnet restore apps/api-gateway/ChronicleGate.Gateway.csproj
+COPY packages/shared-contracts/ packages/shared-contracts/
+COPY apps/api-gateway/ apps/api-gateway/
+RUN dotnet publish apps/api-gateway/ChronicleGate.Gateway.csproj -c Release --no-restore -o /app/publish /p:UseAppHost=false
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0
+WORKDIR /app
+ENV ASPNETCORE_HTTP_PORTS=8080
+EXPOSE 8080
+COPY --from=build /app/publish .
+USER $APP_UID
+ENTRYPOINT ["dotnet", "ChronicleGate.Gateway.dll"]
