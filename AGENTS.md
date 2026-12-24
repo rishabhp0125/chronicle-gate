@@ -1,8 +1,8 @@
 # ChronicleGate agent instructions
 
-## Lock: SETUP_ONLY
+## Development: AUTHORIZED
 
-Owner Rishabh Prasad approved the 38 product decisions, but explicitly forbade implementation until development setup is complete and verified. Do not implement features, create executable source scaffolds, provision hosting, schedule recurring work that can implement features, or alter the lock absent clear owner authorization after setup verification. Setup-only work includes repository documents, issue backlog, access verification, isolated non-feature test runs and reporting. A scheduled run is not in itself authorization to start implementation.
+Rishabh Prasad conditionally authorized autonomous development on December 24, 2026, once both projects passed independent scheduled preflight. Both passes and their CI were verified; see [setup evidence](docs/SETUP_STATUS.md). This lock change takes effect only upon verified merge of the unlock PR. Recheck both preflight statuses each run; if either fails or evidence is invalidated, suspend feature work. This authorization covers approved roadmap implementation only, never unauthorized spending, deployment or access changes.
 
 ## Source of truth
 
@@ -19,10 +19,10 @@ Read README.md, docs/PRODUCT_SPEC.md, docs/ARCHITECTURE.md, docs/ROADMAP.md, doc
 - Use separate repo/project context, branches and per-task ownership. Only work on assigned scope, avoid overlapping writes, never overwrite another worker's changes. Read current HEAD and issue state before working.
 - Prefer reproducible small changes, tests, explicit docs, and branch/PR workflows; never claim success if build/test/deployment was not verified.
 
-## When implementation is eventually authorized
+## Implementation workflow
 
 Use one scoped issue per feature/subtask, naming branches `feature/<issue>-<slug>`; keep PRs small. Lead agent integrates only after verifying appropriate tests, security review, and budget constraints. Review status is written in each PR; never bypass branch protection or force push. Pause for conflicts, unavailable credentials, unclear scope, external dependencies or budget risk. Record measured performance only after reproducible runs. No autonomous changes to production spend settings or access scopes.
 
 ## Recurring work instructions
 
-A recurring run should first verify identity/repo, current branch and lock status. While locked, do setup-only verification and return exact status. Once explicitly authorized, select next issue according to docs/ROADMAP.md; claim scope, delegate within available agent limits, implement on isolated branches, test, commit meaningful verified changes, open/update PR, and give a concise progress report with SHA/PR links, tests run, missing checks and blockers. Do not generate commits merely to make a calendar green. Stop when blocked; never store secrets or tokens in source, logs or chat.
+A recurring run should first verify identity/repo, current branch and lock status. If verification becomes blocked, do setup-only verification and return exact status. Otherwise select next issue according to docs/ROADMAP.md; claim scope, delegate within available agent limits, implement on isolated branches, test, commit meaningful verified changes, open/update PR, and give a concise progress report with SHA/PR links, tests run, missing checks and blockers. Do not generate commits merely to make a calendar green. Stop when blocked; never store secrets or tokens in source, logs or chat.

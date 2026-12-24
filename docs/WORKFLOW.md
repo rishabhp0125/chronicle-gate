@@ -6,7 +6,7 @@ Rishabh Prasad is project owner and product direction decision maker. Lead agent
 
 ## Before feature work
 
-Read AGENTS.md and confirm SETUP_ONLY lock. Setup may create planning docs and verify repository access using real planning commits or issues. Never launch or approve feature development during setup. Persist setup verification status, then wait for explicit owner approval after setup is complete. No hidden implementation on branches, nor future scheduled implementation before authorization.
+Read AGENTS.md and verify that the setup unlock PR is merged, both independent scheduled preflights remain passed, and the owner's December 24 conditional authorization applies. If any gate is missing or invalidated, do setup-only verification; no hidden implementation on branches. Record evidence in the setup issue.
 
 ## Work session (after unlock)
 
@@ -20,7 +20,7 @@ Read AGENTS.md and confirm SETUP_ONLY lock. Setup may create planning docs and v
 
 ## Scheduled development requirements
 
-One dedicated ChronicleGate context and one distinct EchoGraph context; no cross-project edits. Schedule approximately daily for roughly one month only after verifying actual runner repository access; allow manual runs/pausing. Each run independently reads repository instructions and latest issues, respects SETUP_ONLY lock and combined $0 constraint, and performs the session procedure after explicit unlock. Scheduled runs are discrete; no promise of continuous coding, exact commit cadence or successful unattended execution. If local executor must remain online, tell owner and test while available; prefer authenticated managed execution with actual verified tool access. Never reuse user credentials from secrets/logs.
+One dedicated ChronicleGate context and one distinct EchoGraph context; no cross-project edits. Schedule approximately daily for roughly one month only after verifying actual runner repository access; allow manual runs/pausing. Each run independently reads repository instructions and latest issues, respects verified unlock, rechecks both preflights and the combined $0 constraint, and performs the session procedure after explicit unlock. Scheduled runs are discrete; no promise of continuous coding, exact commit cadence or successful unattended execution. If local executor must remain online, tell owner and test while available; prefer authenticated managed execution with actual verified tool access. Never reuse user credentials from secrets/logs.
 
 ## Quality and budget
 

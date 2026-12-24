@@ -1,18 +1,13 @@
 # Setup verification record
 
-**State: SETUP_ONLY.** Product implementation remains locked by [AGENTS.md](../AGENTS.md).
+**State: setup verified; autonomous development authorized upon merge of this unlock PR.**
 
-## Verified in the interactive setup session (December 24, 2026)
+Rishabh Prasad explicitly granted conditional authorization on December 24, 2026, requiring independent scheduled PASS evidence and successful toolchain jobs for both projects before implementation.
 
-- Independent public GitHub repository and independent local planning directory created.
-- Personal GitHub integration scoped to the two new projects; initial planning commit created and read back byte-for-byte for nine files.
-- Local documentation links validated; initial GitHub Actions setup documentation check completed successfully.
-- Setup issue #1 and four roadmap milestone issues created; daily automation saved in separate new-chat mode.
+- ChronicleGate: [scheduled evidence and verified comment write/read-back](https://github.com/rishabhp0125/chronicle-gate/issues/1#issuecomment-8022460967), [main .NET runtime/build smoke](https://github.com/rishabhp0125/chronicle-gate/actions/runs/51518522081), [documentation check](https://github.com/rishabhp0125/chronicle-gate/actions/runs/51517893985). Observed main `b48407d2ff758b9be85d59a240dd4e9698882523`.
+- EchoGraph: [scheduled evidence and verified comment write/read-back](https://github.com/rishabhp0125/echo-graph/issues/1#issuecomment-8022921874), [PR-head runtime/FFmpeg smoke](https://github.com/rishabhp0125/echo-graph/actions/runs/51518315556). Both successful jobs and steps inspected.
+- Independent project repositories, dedicated chats, planning files and issue backlogs established. Both scheduled run records and durable issue evidence confirmed. GitHub API pull/push access verified; isolated writable shell and Node/Python assertions passed.
+- Direct Git TLS validation fails; local .NET SDK absent. Do not bypass restrictions. Use connected GitHub branch/PR API and standard public Linux Actions for real build/test checks. CI must pass for every merge.
+- Combined hosting budget $0; no paid compute, hosting, enrollment, provisioned resources, caches/artifacts beyond verified free allowance, or feature source during setup. No deployment or production spending authorization is implied.
 
-## Outstanding
-
-- The local GitHub CLI could not connect in the restricted interactive environment; the independent local directories are not synchronized Git clones. The connected GitHub API did successfully write and read the planning commit.
-- Scheduled cloud runner must verify actual repository read/write, writable isolated workspace, networking/toolchain and build/test capability. A scheduled task being enabled does not prove successful independent execution.
-- Owner must confirm implementation unlock after setup verification; no features, deployment or spending until then.
-
-The scheduled run should record factual evidence in setup issue #1. No needless commits or duplicated reports. See [workflow](WORKFLOW.md) for the branch, PR and testing rules.
+After this documentation-only unlock PR merges with passing checks and matching head, development may proceed in scoped branches according to [AGENTS.md](../AGENTS.md) and [workflow](WORKFLOW.md). Recheck both setup passes; suspend implementation on material blockers.

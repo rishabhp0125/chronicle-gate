@@ -1,6 +1,6 @@
 # Final product specification
 
-ChronicleGate — Distributed Application Governance & Replay Platform. Design accepted by the owner; implementation still locked. Aimed at engineers integrating microservices and AI agents, security/data engineers and developers investigating distributed application failures. It governs what data may be accessed, tracks observed causal execution, and simulates alternatives using sandboxed, instrumented workloads.
+ChronicleGate — Distributed Application Governance & Replay Platform. Design accepted by the owner; implementation authorized following the verified setup unlock. Aimed at engineers integrating microservices and AI agents, security/data engineers and developers investigating distributed application failures. It governs what data may be accessed, tracks observed causal execution, and simulates alternatives using sandboxed, instrumented workloads.
 
 ## Final decisions (all 38)
 
