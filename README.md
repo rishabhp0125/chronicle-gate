@@ -2,7 +2,7 @@
 
 ChronicleGate is a planned developer infrastructure platform for policy-aware data access, distributed tracing, lineage, isolated counterfactual execution replay, and scenario-based resilience testing, designed for both microservices and AI agents.
 
-**Status: setup verified; development authorized once this unlock is merged. No product features are yet implemented or claimed to work.** The approved design is recorded in [Product specification](docs/PRODUCT_SPEC.md), [Architecture](docs/ARCHITECTURE.md), [Roadmap](docs/ROADMAP.md), and [Release acceptance](docs/ACCEPTANCE.md). Development is governed by [AGENTS.md](AGENTS.md) and [Workflow](docs/WORKFLOW.md).
+**Status: early implementation.** The initial gateway exposes only process liveness and a validated deployment-profile contract. See [local development](docs/DEVELOPMENT.md). Authentication, distributed services, replay, and hosted demo are not yet available. The approved design is recorded in [Product specification](docs/PRODUCT_SPEC.md), [Architecture](docs/ARCHITECTURE.md), [Roadmap](docs/ROADMAP.md), and [Release acceptance](docs/ACCEPTANCE.md). Development is governed by [AGENTS.md](AGENTS.md) and [Workflow](docs/WORKFLOW.md).
 
 ## Proposed stack
 
