@@ -1,0 +1,25 @@
+name: Scoped identity unit tests
+on:
+  push:
+    paths:
+      - 'services/identity/**'
+      - 'tests/unit/ChronicleGate.Identity.Tests/**'
+      - '.github/workflows/identity-ci.yml'
+  pull_request:
+    paths:
+      - 'services/identity/**'
+      - 'tests/unit/ChronicleGate.Identity.Tests/**'
+      - '.github/workflows/identity-ci.yml'
+permissions:
+  contents: read
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and test machine credential and role gates
+        run: dotnet test tests/unit/ChronicleGate.Identity.Tests/ChronicleGate.Identity.Tests.csproj -c Release
