@@ -1,0 +1,27 @@
+name: Transactional outbox tests
+on:
+  push:
+    paths:
+      - 'packages/outbox/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.Outbox.Tests/**'
+      - '.github/workflows/outbox-ci.yml'
+  pull_request:
+    paths:
+      - 'packages/outbox/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.Outbox.Tests/**'
+      - '.github/workflows/outbox-ci.yml'
+permissions:
+  contents: read
+jobs:
+  outbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Run real PostgreSQL transactional outbox integration tests
+        run: dotnet test tests/integration/ChronicleGate.Outbox.Tests/ChronicleGate.Outbox.Tests.csproj -c Release
