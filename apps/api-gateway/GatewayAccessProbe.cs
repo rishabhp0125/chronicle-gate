@@ -66,8 +66,7 @@ public static class GatewayAccessProbe
 
 public sealed class GatewayAuthenticator
 {
-    // Explicit server-side projection: an exact role grants ONLY this probe permission.
-    // This is not a general user-configurable role or resource-policy administration API.
+    // The probe requests this exact permission; grants are read from the tenant's persisted role assignments.
     public const string Permission = "gateway:probe";
     public const string ProbeRole = "gateway-probe";
     private readonly string? connectionString;
@@ -108,10 +107,17 @@ public sealed class GatewayAuthenticator
     }
 
     public async Task<bool> CheckAsync(Guid requestedWorkspace, string authorization,
-        DateTimeOffset now, CancellationToken cancellationToken)
+        DateTimeOffset now, CancellationToken cancellationToken) =>
+        await AuthenticateAsync(requestedWorkspace, authorization, Permission, now, cancellationToken) is not null;
+
+    // Establish a request-bound trusted identity for one explicit permission. Do not reuse across
+    // requests: active state, credential validity and persisted grants may change at any time.
+    public async Task<AuthenticatedGatewayIdentity?> AuthenticateAsync(Guid requestedWorkspace, string authorization,
+        string requiredPermission, DateTimeOffset now, CancellationToken cancellationToken)
     {
         if (connectionString is null || requestedWorkspace == Guid.Empty ||
-            string.IsNullOrEmpty(authorization) || authorization.Length > 8200) return false;
+            string.IsNullOrEmpty(authorization) || authorization.Length > 8200 ||
+            string.IsNullOrWhiteSpace(requiredPermission) || requiredPermission.Length > 64) return null;
 
         Guid identityId;
         ScopedCredential? credential = null;
@@ -122,7 +128,7 @@ public sealed class GatewayAuthenticator
             human = true;
             // A signed, verified claim is the source for the workspace; route is merely a comparison.
             var subject = jwt?.Validate(authorization[7..], now);
-            if (subject is null || subject.WorkspaceId != requestedWorkspace) return false;
+            if (subject is null || subject.WorkspaceId != requestedWorkspace) return null;
             identityId = subject.IdentityId;
         }
         else if (authorization.StartsWith("ChronicleGate ", StringComparison.OrdinalIgnoreCase))
@@ -133,20 +139,20 @@ public sealed class GatewayAuthenticator
             var body = authorization[14..];
             if (body.Length != 101 || body[36] != '.' ||
                 !Guid.TryParseExact(body[..36], "D", out var id) || id == Guid.Empty)
-                return false;
+                return null;
             secret = body[37..];
-            if (!secret.All(Uri.IsHexDigit)) return false;
+            if (!secret.All(Uri.IsHexDigit)) return null;
             credential = await new TenantCredentialRepository(connectionString, requestedWorkspace)
                 .GetAsync(id, cancellationToken);
-            if (credential is null) return false;
+            if (credential is null) return null;
             identityId = credential.IdentityId;
         }
-        else return false;
+        else return null;
 
         await using var repo = new TenantReadRepository(connectionString, requestedWorkspace);
         var snapshot = await repo.GetIdentityAsync(identityId, cancellationToken);
         if (snapshot is null || snapshot.WorkspaceId != requestedWorkspace || snapshot.IdentityId != identityId ||
-            !snapshot.IsActive) return false;
+            !snapshot.IsActive) return null;
         var kind = snapshot.IdentityKind switch
         {
             "human" => IdentityKind.Human,
@@ -155,19 +161,29 @@ public sealed class GatewayAuthenticator
             "agent" => IdentityKind.Agent,
             _ => (IdentityKind?)null
         };
-        if (kind is null) return false;
+        if (kind is null) return null;
         var identity = new IdentityRecord(snapshot.WorkspaceId, snapshot.IdentityId, kind.Value, snapshot.IsActive);
         if (human)
         {
-            if (identity.Kind != IdentityKind.Human) return false;
+            if (identity.Kind != IdentityKind.Human) return null;
         }
-        else if (credential is null || !credential.Allows(secret, identity, requestedWorkspace, Permission, now))
-            return false;
+        else if (credential is null || !credential.Allows(secret, identity, requestedWorkspace, requiredPermission, now))
+            return null;
 
-        var roles = await repo.GetAssignedRolesAsync(identityId, cancellationToken);
-        return RoleAuthorization.Allows(identity, requestedWorkspace, Permission,
-            roles.Where(role => role.WorkspaceId == requestedWorkspace &&
-                string.Equals(role.RoleKey, ProbeRole, StringComparison.Ordinal))
-            .Select(role => new RoleGrant(role.WorkspaceId, identityId, Permission)));
+        var grants = await repo.GetAssignedPermissionsAsync(identityId, cancellationToken);
+        if (!RoleAuthorization.Allows(identity, requestedWorkspace, requiredPermission,
+            grants.Select(grant => new RoleGrant(grant.WorkspaceId, grant.IdentityId, grant.Permission))))
+            return null;
+        return new AuthenticatedGatewayIdentity(identity, requiredPermission);
     }
+}
+
+// Can be issued only by trusted server code after live credential and permission verification.
+public sealed class AuthenticatedGatewayIdentity
+{
+    internal AuthenticatedGatewayIdentity(IdentityRecord identity, string permission) =>
+        (Identity, Permission) = (identity, permission);
+
+    public IdentityRecord Identity { get; }
+    public string Permission { get; }
 }

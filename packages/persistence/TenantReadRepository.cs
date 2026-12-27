@@ -5,6 +5,7 @@ namespace ChronicleGate.Persistence;
 public sealed record WorkspaceSnapshot(Guid WorkspaceId, string DisplayName);
 public sealed record IdentitySnapshot(Guid WorkspaceId, Guid IdentityId, string IdentityKind, string DisplayName, bool IsActive);
 public sealed record RoleSnapshot(Guid WorkspaceId, Guid RoleId, string RoleKey);
+public sealed record RolePermissionSnapshot(Guid WorkspaceId, Guid IdentityId, string Permission);
 
 /// <summary>
 /// Server-side, read-only repository bound to exactly one verified workspace.
@@ -53,6 +54,19 @@ public sealed class TenantReadRepository : IAsyncDisposable
                       orderby role.RoleKey
                       select new RoleSnapshot(role.WorkspaceId, role.RoleId, role.RoleKey))
                      .ToArrayAsync(cancellationToken);
+    }
+
+    // Never infer authorization from a role's name or from client claims. Only persisted,
+    // workspace-scoped role assignments and explicit grants can produce permission snapshots.
+    public async Task<IReadOnlyList<RolePermissionSnapshot>> GetAssignedPermissionsAsync(Guid identityId,
+        CancellationToken cancellationToken = default)
+    {
+        return await (from link in context.IdentityRoles
+                      join grant in context.RolePermissions
+                          on new { link.WorkspaceId, link.RoleId } equals new { grant.WorkspaceId, grant.RoleId }
+                      where link.WorkspaceId == workspaceId && grant.WorkspaceId == workspaceId && link.IdentityId == identityId
+                      select new RolePermissionSnapshot(grant.WorkspaceId, link.IdentityId, grant.Permission))
+                     .Distinct().ToArrayAsync(cancellationToken);
     }
 
     public ValueTask DisposeAsync() => context.DisposeAsync();

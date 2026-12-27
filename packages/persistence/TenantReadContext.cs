@@ -12,6 +12,7 @@ internal sealed class TenantReadContext(
     internal DbSet<IdentityRow> Identities => Set<IdentityRow>();
     internal DbSet<RoleRow> Roles => Set<RoleRow>();
     internal DbSet<IdentityRoleRow> IdentityRoles => Set<IdentityRoleRow>();
+    internal DbSet<RolePermissionRow> RolePermissions => Set<RolePermissionRow>();
 
     protected override void OnModelCreating(ModelBuilder model)
     {
@@ -52,6 +53,15 @@ internal sealed class TenantReadContext(
         link.HasOne<IdentityRow>().WithMany().HasForeignKey(x => new { x.WorkspaceId, x.IdentityId }).OnDelete(DeleteBehavior.NoAction);
         link.HasOne<RoleRow>().WithMany().HasForeignKey(x => new { x.WorkspaceId, x.RoleId }).OnDelete(DeleteBehavior.NoAction);
         link.HasQueryFilter(x => x.WorkspaceId == WorkspaceId);
+
+        var grant = model.Entity<RolePermissionRow>();
+        grant.ToTable("role_permissions", "chronicle_gate");
+        grant.HasKey(x => new { x.WorkspaceId, x.RoleId, x.Permission });
+        grant.Property(x => x.WorkspaceId).HasColumnName("workspace_id");
+        grant.Property(x => x.RoleId).HasColumnName("role_id");
+        grant.Property(x => x.Permission).HasColumnName("permission").HasMaxLength(64).IsRequired();
+        grant.HasOne<RoleRow>().WithMany().HasForeignKey(x => new { x.WorkspaceId, x.RoleId }).OnDelete(DeleteBehavior.NoAction);
+        grant.HasQueryFilter(x => x.WorkspaceId == WorkspaceId);
     }
 
     internal sealed class WorkspaceRow
@@ -74,6 +84,13 @@ internal sealed class TenantReadContext(
         public Guid WorkspaceId { get; set; }
         public Guid RoleId { get; set; }
         public string RoleKey { get; set; } = "";
+    }
+
+    internal sealed class RolePermissionRow
+    {
+        public Guid WorkspaceId { get; set; }
+        public Guid RoleId { get; set; }
+        public string Permission { get; set; } = "";
     }
 
     internal sealed class IdentityRoleRow
