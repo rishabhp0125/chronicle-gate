@@ -5,9 +5,11 @@ var builder = WebApplication.CreateBuilder(args);
 // Fail closed on unknown profile rather than silently selecting a topology.
 var profile = DeploymentProfiles.Parse(builder.Configuration["ChronicleGate:Profile"]);
 builder.Services.AddGatewayAccessProbe(builder.Configuration);
+builder.Services.AddSyntheticCustomerAccess(builder.Configuration);
 var app = builder.Build();
 
 app.UseRateLimiter();
 app.MapGet("/health/live", () => Results.Ok(GatewayHealth.For(profile)));
 app.MapGatewayAccessProbe();
+app.MapSyntheticCustomerAccess();
 app.Run();
