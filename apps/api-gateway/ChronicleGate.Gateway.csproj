@@ -6,5 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../packages/shared-contracts/ChronicleGate.Contracts.csproj" />
+    <ProjectReference Include="../../packages/persistence/ChronicleGate.Persistence.csproj" />
+    <ProjectReference Include="../../services/identity/ChronicleGate.Identity.csproj" />
   </ItemGroup>
 </Project>

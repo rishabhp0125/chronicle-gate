@@ -9,6 +9,16 @@
 !packages/shared-contracts/**/*.cs
 !packages/shared-contracts/*.cs
 !packages/shared-contracts/*.csproj
+!packages/persistence/
+!packages/persistence/**/
+!packages/persistence/**/*.cs
+!packages/persistence/*.cs
+!packages/persistence/*.csproj
+!services/
+!services/identity/
+!services/identity/**/*.cs
+!services/identity/*.cs
+!services/identity/*.csproj
 **/obj/
 **/bin/
 **/.env
