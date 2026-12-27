@@ -61,6 +61,8 @@ public sealed class GatewayAuthTests
                 (@a,@other,'operator'),(@b,@other,'operator');
             INSERT INTO chronicle_gate.identity_roles VALUES (@a,@human,@probe),(@a,@agent,@probe),
                 (@b,@human,@other),(@b,@agent,@other);
+            INSERT INTO chronicle_gate.role_permissions VALUES (@a,@probe,'gateway:probe'),(@b,@probe,'gateway:probe'),
+                (@a,@probe,'other:read');
             """);
 
         var aAgent = new IdentityRecord(a, agent, IdentityKind.Agent, true);
@@ -97,6 +99,15 @@ public sealed class GatewayAuthTests
         }
         var validHuman = "Bearer " + Jwt(a, human, signingKey, Now);
         Assert.Equal(HttpStatusCode.NoContent, await Get(a, validHuman));
+        var authenticator = app.Services.GetRequiredService<GatewayAuthenticator>();
+        var trusted = await authenticator.AuthenticateAsync(a, validHuman, "other:read", Now, default);
+        Assert.NotNull(trusted);
+        Assert.Equal(a, trusted.Identity.WorkspaceId);
+        Assert.Equal(human, trusted.Identity.IdentityId);
+        Assert.Equal("other:read", trusted.Permission);
+        Assert.Null(await authenticator.AuthenticateAsync(b, validHuman, "other:read", Now, default));
+        Assert.Null(await authenticator.AuthenticateAsync(a, Machine(scoped), "other:read", Now, default));
+        Assert.NotNull(await authenticator.AuthenticateAsync(a, Machine(wrongScope), "other:read", Now, default));
         Assert.Equal(HttpStatusCode.Forbidden, await Get(b, validHuman));
         Assert.Equal(HttpStatusCode.Forbidden, await Get(b, "Bearer " + Jwt(b, human, signingKey, Now)));
         Assert.Equal(HttpStatusCode.Forbidden, await Get(a, "Bearer " + Jwt(a, human, RandomNumberGenerator.GetBytes(32), Now)));
@@ -109,6 +120,14 @@ public sealed class GatewayAuthTests
         Assert.Equal(HttpStatusCode.Forbidden, await Get(a, Machine(wrongScope)));
         Assert.Equal(HttpStatusCode.Forbidden, await Get(a, Machine(expired)));
         Assert.Equal(HttpStatusCode.Forbidden, await Get(a, $"ChronicleGate {scoped.Credential.CredentialId:D}.{wrongScope.Secret}"));
+        // Removing only the local permission revokes access immediately while role names,
+        // assignments, the other workspace's exact grant and the credential are unchanged.
+        await Sql("DELETE FROM chronicle_gate.role_permissions WHERE workspace_id=@a AND role_id=@probe AND permission='gateway:probe'");
+        Assert.Equal(HttpStatusCode.Forbidden, await Get(a, validHuman));
+        Assert.Equal(HttpStatusCode.Forbidden, await Get(a, Machine(scoped)));
+        Assert.NotNull(await authenticator.AuthenticateAsync(a, validHuman, "other:read", Now, default));
+        await Sql("INSERT INTO chronicle_gate.role_permissions VALUES (@a,@probe,'gateway:probe')");
+        Assert.Equal(HttpStatusCode.NoContent, await Get(a, validHuman));
         Assert.True(await storeA.RevokeAsync(scoped.Credential.CredentialId));
         Assert.Equal(HttpStatusCode.Forbidden, await Get(a, Machine(scoped)));
         await Sql("UPDATE chronicle_gate.identities SET is_active=false WHERE workspace_id=@a AND identity_id=@human");
