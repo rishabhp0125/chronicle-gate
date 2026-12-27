@@ -1,4 +1,4 @@
-# Transactional outbox foundation (CG-06a/b/c)
+# Transactional outbox foundation (CG-06a/b/c/d)
 
 This narrow .NET component appends typed reference-only metadata to PostgreSQL inside the caller's existing transaction, so the caller can commit or roll back state and the outbox together. A fixed workspace from verified server authorization scopes every operation; the database rejects unknown workspaces and uses a composite workspace/event primary key. Identical event retries are no-ops; conflicting event IDs are rejected. No arbitrary payload, raw secrets, private values, or external side effects are supported.
 
@@ -16,8 +16,15 @@ Delivery is at least once, not exactly once: if a worker crashes after publishin
 
 `ConsumeOneAsync` fetches at most one delivery without auto-ack. It rejects malformed, oversized, or wrong-workspace wire envelopes without requeue; valid events are acknowledged only after the callback completes. A callback must commit receipt plus database effect atomically before returning. A failed callback leaves the delivery unacknowledged for redelivery; callers must avoid hot retry loops. Queue names are not an authorization boundary: deploy with restricted broker accounts and a bounded operator-approved workspace list, not an untrusted queue creation API. A production dead-letter policy, retention and consumer retry scheduling are still pending.
 
+## Single-operation pump
+
+`OutboxDeliveryPump` composes the lease and confirmed transport for a trusted fixed workspace and operator-managed PostgreSQL data source and broker URI. Each `DispatchOneAsync` claims and commits at most one due event, publishes outside the database transaction, then completes the claim in a fresh transaction only after confirmation. A failed/uncertain publish requests a bounded exponential retry (2–32 seconds); the existing five-attempt limit and database lease fencing remain authoritative. Cancellation or database failure leaves the lease recoverable. A 25-second cooperative deadline bounds the operation; do not run a hot polling loop. Results distinguish empty, confirmed, retry scheduled, terminal failure, and lease loss.
+
+`ConsumeOneAsync` uses registered database-only callbacks, holding the PostgreSQL receipt and effect in one transaction before broker acknowledgement. Broker data is not trusted: exact persisted event metadata must match the fixed workspace and event ID; unknown or mismatched metadata is rejected without invoking business code. A database failure or callback failure propagates, rolls back, and leaves the broker message eligible for redelivery. Duplicates skip the effect. The callback is a trusted server implementation, not a public extension API, and must never commit independently or call external systems; workspace filtering remains its responsibility. Consumer scheduling/backoff and a durable poison-message policy are not configured yet. One consumer projection key per queue is expected; independent fan-out would require separate queues.
+
 Run real PostgreSQL and RabbitMQ integration tests with Docker and .NET 10:
 
 `dotnet test tests/integration/ChronicleGate.Outbox.Tests/ChronicleGate.Outbox.Tests.csproj -c Release`
 
-Remaining CG-06: connect transactional append to authorized state actions; wire application dispatcher and consumer receipts to this transport; operational dead letter/retention and Redis integration or documented consolidated fallback. No hosted broker, app worker, external effects, or deployed transport are enabled here.
+Remaining CG-06: connect transactional append to authorized state actions; wire bounded dispatcher/consumer scheduling into the app and register actual database-only projections; operational dead letter/retention and Redis integration or documented consolidated fallback. No hosted broker, app worker, external effects, or deployed transport are enabled here.
+
