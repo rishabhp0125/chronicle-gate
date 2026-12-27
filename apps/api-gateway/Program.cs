@@ -1,10 +1,13 @@
 using ChronicleGate.Contracts;
+using ChronicleGate.Gateway;
 
 var builder = WebApplication.CreateBuilder(args);
 // Fail closed on unknown profile rather than silently selecting a topology.
 var profile = DeploymentProfiles.Parse(builder.Configuration["ChronicleGate:Profile"]);
+builder.Services.AddGatewayAccessProbe(builder.Configuration);
 var app = builder.Build();
 
-// Intentionally expose liveness only; no data, identity, policy or dependency details.
+app.UseRateLimiter();
 app.MapGet("/health/live", () => Results.Ok(GatewayHealth.For(profile)));
+app.MapGatewayAccessProbe();
 app.Run();
