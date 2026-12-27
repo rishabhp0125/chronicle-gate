@@ -1,0 +1,25 @@
+name: Trace propagation SDK tests
+on:
+  push:
+    paths:
+      - 'packages/developer-sdk/**'
+      - 'tests/unit/ChronicleGate.DeveloperSdk.Tests/**'
+      - '.github/workflows/developer-sdk-ci.yml'
+  pull_request:
+    paths:
+      - 'packages/developer-sdk/**'
+      - 'tests/unit/ChronicleGate.DeveloperSdk.Tests/**'
+      - '.github/workflows/developer-sdk-ci.yml'
+permissions:
+  contents: read
+jobs:
+  sdk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Run trace propagation and malformed envelope tests
+        run: dotnet test tests/unit/ChronicleGate.DeveloperSdk.Tests/ChronicleGate.DeveloperSdk.Tests.csproj -c Release
