@@ -1,0 +1,9 @@
+# Persistent policy workflow foundation (CG-04b)
+
+The server-only adapter in services/policy-store stores immutable policy version rows and separate active-version pointers. It requires an active human identity with the exact tenant-assigned policy-admin role for draft insertion, review and activation. The constructor accepts only trusted authenticated scope; never bind to client claims. Active policy reads are internal to a trusted policy service that separately authorizes all resource access.
+
+Review runs the deterministic evaluator over 1–64 workspace-local, server-authorized synthetic or sanitized inputs against the current active and candidate versions. Only aggregate allow/change counts and version/reviewer references are persisted, never case field values. Review does not activate anything. An explicit activation consumes a review against the current generation; each activation advances generation and adds an activation reference, invalidating stale reviews even after a rollback. Rollback requires a fresh review of a prior immutable version followed by explicit activation. This is an application-layer immutable workflow; database owner access is not a tamper-proof guarantee.
+
+Apply TenantMigrationContext first, then PolicyMigrationContext.CreateOptions using independent migration history. Reverse order on disposable test database only; do not auto-migrate production. Run integration suite with .NET 10 and Docker: `dotnet test tests/integration/ChronicleGate.PolicyStore.Tests/ChronicleGate.PolicyStore.Tests.csproj -c Release`.
+
+Remaining: declarative and visual authoring/API schema, gateway authorization integration, activation UX, richer impact review, post-activation monitoring and production database least-privilege validation. No hosted service or real resource actions.
