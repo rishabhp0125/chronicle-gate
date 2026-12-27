@@ -1,0 +1,29 @@
+name: Persistent policy workflow tests
+on:
+  push:
+    paths:
+      - 'services/policy-store/**'
+      - 'services/policy-engine/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.PolicyStore.Tests/**'
+      - '.github/workflows/policy-store-ci.yml'
+  pull_request:
+    paths:
+      - 'services/policy-store/**'
+      - 'services/policy-engine/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.PolicyStore.Tests/**'
+      - '.github/workflows/policy-store-ci.yml'
+permissions:
+  contents: read
+jobs:
+  policy-store:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test actual PostgreSQL version and review workflow
+        run: dotnet test tests/integration/ChronicleGate.PolicyStore.Tests/ChronicleGate.PolicyStore.Tests.csproj -c Release
