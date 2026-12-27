@@ -1,0 +1,9 @@
+# Deterministic policy foundation (CG-04a)
+
+The pure policy library evaluates a selected immutable policy version against trusted server-side identity, role, purpose, resource, action and row metadata. It rejects missing/invalid context, cross-workspace rows, unmatched allows and matching explicit denies. Rule names are exact lowercase bounded identifiers, not wildcard expressions. Allow rules require a role, purpose and explicit fields. Deny rules may omit role and purpose to match broadly within the selected workspace/resource/action. Row scope is either the workspace or a row owned by the authenticated identity.
+
+Overlapping matching allows intersect visible fields and combine masks, so a broader rule cannot override an applicable narrower field list. Any matching deny rejects the row. Unknown fields are omitted; masks are the fixed value `***`. The first projection contract covers bounded flat scalar string/null synthetic records only; nested object filtering and typed data contracts require further implementation. Evaluating one row does not authorize a bulk query or writes. Decisions expose policy version, rule IDs, reason and protected output, not hidden values.
+
+Callers must select a trusted active policy version and obtain current authenticated identity, roles, validated purpose, resource/action and row scope from authorized server sources, never arbitrary request claims. The evaluator does not implement authentication, policy activation, SQL access controls, persistence, gateway or UI. Immutable version storage, declarative schema validation, draft/simulate/activate/rollback, integration with gateway and real API security tests remain pending.
+
+Unit suite: `dotnet test tests/unit/ChronicleGate.Policy.Tests/ChronicleGate.Policy.Tests.csproj -c Release`. The standard public Linux workflow runs this suite. No cloud resources or external effects.
