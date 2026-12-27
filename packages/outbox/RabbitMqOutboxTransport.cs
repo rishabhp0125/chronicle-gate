@@ -61,10 +61,22 @@ public sealed class RabbitMqOutboxTransport
 
     /// <summary>Reads at most one delivery. The handler must commit its receipt and durable effect
     /// before returning successfully. Handler failures propagate and leave the message unacknowledged.</summary>
-    public async Task<BrokerDeliveryResult> ConsumeOneAsync(
+    public Task<BrokerDeliveryResult> ConsumeOneAsync(
         Func<OutboxEvent, CancellationToken, Task> handle, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(handle);
+        return ConsumeOneValidatedAsync(async (value, ct) =>
+        {
+            await handle(value, ct);
+            return true;
+        }, cancellationToken);
+    }
+
+    // Trusted internal consumer can reject a syntactically valid message that does not
+    // match persisted metadata. A database error still propagates (never drop on outage).
+    internal async Task<BrokerDeliveryResult> ConsumeOneValidatedAsync(
+        Func<OutboxEvent, CancellationToken, Task<bool>> handle, CancellationToken cancellationToken)
+    {
         using var deadline = Deadline(cancellationToken);
         await using var connection = await _factory.CreateConnectionAsync(cancellationToken: deadline.Token);
         await using var channel = await connection.CreateChannelAsync(cancellationToken: deadline.Token);
@@ -83,7 +95,11 @@ public sealed class RabbitMqOutboxTransport
             await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false, cancellationToken: deadline.Token);
             return BrokerDeliveryResult.Rejected;
         }
-        await handle(value, deadline.Token);
+        if (!await handle(value, deadline.Token))
+        {
+            await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false, cancellationToken: deadline.Token);
+            return BrokerDeliveryResult.Rejected;
+        }
         await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, cancellationToken: deadline.Token);
         return BrokerDeliveryResult.Delivered;
     }
@@ -112,3 +128,4 @@ public sealed class RabbitMqOutboxTransport
 }
 
 public enum BrokerDeliveryResult { Empty, Delivered, Rejected }
+
