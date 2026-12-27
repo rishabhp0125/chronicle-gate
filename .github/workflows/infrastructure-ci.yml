@@ -6,6 +6,8 @@ on:
       - 'tests/integration/infrastructure-smoke.sh'
       - 'apps/api-gateway/**'
       - 'packages/shared-contracts/**'
+      - 'services/policy-engine/**'
+      - 'services/policy-store/**'
       - '.github/workflows/infrastructure-ci.yml'
   pull_request:
     paths:
@@ -13,6 +15,8 @@ on:
       - 'tests/integration/infrastructure-smoke.sh'
       - 'apps/api-gateway/**'
       - 'packages/shared-contracts/**'
+      - 'services/policy-engine/**'
+      - 'services/policy-store/**'
       - '.github/workflows/infrastructure-ci.yml'
 permissions:
   contents: read

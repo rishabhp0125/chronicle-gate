@@ -6,6 +6,8 @@ on:
       - 'packages/shared-contracts/**'
       - 'packages/persistence/**'
       - 'services/identity/**'
+      - 'services/policy-engine/**'
+      - 'services/policy-store/**'
       - 'tests/**'
       - '.github/workflows/gateway-ci.yml'
   pull_request:
@@ -14,6 +16,8 @@ on:
       - 'packages/shared-contracts/**'
       - 'packages/persistence/**'
       - 'services/identity/**'
+      - 'services/policy-engine/**'
+      - 'services/policy-store/**'
       - 'tests/**'
       - '.github/workflows/gateway-ci.yml'
 permissions:

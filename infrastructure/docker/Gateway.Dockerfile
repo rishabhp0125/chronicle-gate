@@ -4,11 +4,15 @@ WORKDIR /src
 COPY packages/shared-contracts/ChronicleGate.Contracts.csproj packages/shared-contracts/
 COPY packages/persistence/ChronicleGate.Persistence.csproj packages/persistence/
 COPY services/identity/ChronicleGate.Identity.csproj services/identity/
+COPY services/policy-engine/ChronicleGate.Policy.csproj services/policy-engine/
+COPY services/policy-store/ChronicleGate.PolicyStore.csproj services/policy-store/
 COPY apps/api-gateway/ChronicleGate.Gateway.csproj apps/api-gateway/
 RUN dotnet restore apps/api-gateway/ChronicleGate.Gateway.csproj
 COPY packages/shared-contracts/ packages/shared-contracts/
 COPY packages/persistence/ packages/persistence/
 COPY services/identity/ services/identity/
+COPY services/policy-engine/ services/policy-engine/
+COPY services/policy-store/ services/policy-store/
 COPY apps/api-gateway/ apps/api-gateway/
 RUN dotnet publish apps/api-gateway/ChronicleGate.Gateway.csproj -c Release --no-restore -o /app/publish /p:UseAppHost=false
 

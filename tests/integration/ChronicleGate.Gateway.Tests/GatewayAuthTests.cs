@@ -5,6 +5,8 @@ using System.Text.Json;
 using ChronicleGate.Gateway;
 using ChronicleGate.Identity;
 using ChronicleGate.Persistence;
+using ChronicleGate.Policy;
+using ChronicleGate.PolicyStore;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
@@ -140,6 +142,146 @@ public sealed class GatewayAuthTests
     }
 
     [Fact]
+    public async Task SyntheticResourceUsesServerPurposeAndActivePolicyOnlyAfterLiveAuthentication()
+    {
+        await using var container = new PostgreSqlBuilder().WithImage("postgres:17-alpine").Build();
+        await container.StartAsync();
+        var cs = container.GetConnectionString();
+        await using var tenantMigrations = new TenantMigrationContext(
+            new DbContextOptionsBuilder<TenantMigrationContext>().UseNpgsql(cs).Options);
+        await tenantMigrations.Database.MigrateAsync();
+        await using var policyMigrations = new PolicyMigrationContext(PolicyMigrationContext.CreateOptions(cs));
+        await policyMigrations.Database.MigrateAsync();
+
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        var agent = Guid.NewGuid();
+        var readerRole = Guid.NewGuid();
+        var adminRole = Guid.NewGuid();
+        var policyId = Guid.NewGuid();
+        await using var db = new NpgsqlConnection(cs);
+        await db.OpenAsync();
+        async Task Sql(string sql)
+        {
+            await using var cmd = new NpgsqlCommand(sql, db);
+            cmd.Parameters.AddWithValue("a", a);
+            cmd.Parameters.AddWithValue("b", b);
+            cmd.Parameters.AddWithValue("owner", owner);
+            cmd.Parameters.AddWithValue("agent", agent);
+            cmd.Parameters.AddWithValue("reader", readerRole);
+            cmd.Parameters.AddWithValue("admin", adminRole);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await Sql("""
+            INSERT INTO chronicle_gate.workspaces VALUES (@a,'A'),(@b,'B');
+            INSERT INTO chronicle_gate.identities (workspace_id,identity_id,identity_kind,display_name)
+                VALUES (@a,@owner,'human','owner A'),(@a,@agent,'agent','agent A'),
+                    (@b,@owner,'human','owner B'),(@b,@agent,'agent','agent B');
+            INSERT INTO chronicle_gate.roles VALUES (@a,@reader,'reader'),(@b,@reader,'reader'),
+                (@a,@admin,'policy-admin');
+            INSERT INTO chronicle_gate.identity_roles VALUES (@a,@owner,@reader),(@a,@agent,@reader),
+                (@b,@owner,@reader),(@b,@agent,@reader),(@a,@owner,@admin);
+            INSERT INTO chronicle_gate.role_permissions VALUES (@a,@reader,'demo:customer:read'),(@b,@reader,'demo:customer:read');
+            """);
+
+        var machineIdentity = new IdentityRecord(a, agent, IdentityKind.Agent, true);
+        var machine = ScopedCredential.Issue(machineIdentity, [GatewaySyntheticCustomer.Permission], Now, TimeSpan.FromHours(1));
+        var wrongScope = ScopedCredential.Issue(machineIdentity, [GatewayAuthenticator.Permission], Now, TimeSpan.FromHours(1));
+        var credentials = new TenantCredentialRepository(cs, a);
+        Assert.True(await credentials.StoreAsync(machine.Credential));
+        Assert.True(await credentials.StoreAsync(wrongScope.Credential));
+        string Machine(IssuedCredential issued) => $"ChronicleGate {issued.Credential.CredentialId:D}.{issued.Secret}";
+
+        var key = RandomNumberGenerator.GetBytes(32);
+        await using var app = BuildApp(new Dictionary<string, string?>
+        {
+            ["ChronicleGate:Auth:Postgres"] = cs,
+            ["ChronicleGate:Auth:JwtIssuer"] = "chronicle-tests",
+            ["ChronicleGate:Auth:JwtAudience"] = "chronicle-gateway",
+            ["ChronicleGate:Auth:JwtKeyBase64"] = Convert.ToBase64String(key),
+            ["ChronicleGate:Demo:EnableSyntheticCustomer"] = "true",
+            ["ChronicleGate:Demo:WorkspaceId"] = a.ToString("D"),
+            ["ChronicleGate:Demo:CustomerPolicyId"] = policyId.ToString("D"),
+            ["ChronicleGate:Demo:CustomerOwnerId"] = owner.ToString("D")
+        });
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        var human = "Bearer " + Jwt(a, owner, key, Now);
+
+        async Task<(HttpStatusCode Status, string Body)> Get(Guid workspace, string? auth, bool spoofPurpose = false)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                $"/api/workspaces/{workspace:D}/demo/customer" + (spoofPurpose ? "?purpose=admin" : ""));
+            if (auth is not null) request.Headers.TryAddWithoutValidation("Authorization", auth);
+            if (spoofPurpose) request.Headers.TryAddWithoutValidation("X-Purpose", "admin");
+            using var response = await client.SendAsync(request);
+            Assert.True(response.Headers.CacheControl?.NoStore == true);
+            var body = await response.Content.ReadAsStringAsync();
+            if (response.StatusCode != HttpStatusCode.OK) Assert.Empty(body);
+            return (response.StatusCode, body);
+        }
+
+        await AssertDenied(a, human); // No version, default deny.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Get(a, null)).Status);
+        await AssertDenied(b, human);
+        await AssertDenied(b, "Bearer " + Jwt(b, owner, key, Now)); // Valid other-tenant identity still cannot use configured row.
+        async Task AssertDenied(Guid workspace, string auth) =>
+            Assert.Equal(HttpStatusCode.Forbidden, (await Get(workspace, auth)).Status);
+
+        var repository = new PolicyRepository(cs, a, owner);
+        var simulation = new PolicySimulationCase(
+            new TrustedPolicyContext(a, owner, true, "customer", "read", "support", ["reader"]),
+            new TrustedPolicyRow(a, owner, "customer", new Dictionary<string, string?> { ["name"] = "synthetic", ["email"] = "synthetic@example.invalid" }));
+        PolicyRule Allow(string purpose, RowScope scope) =>
+            new(Guid.NewGuid(), RuleEffect.Allow, "customer", "read", "reader", purpose, scope, ["name", "email"], ["email"]);
+
+        async Task Activate(PolicyVersion version)
+        {
+            await repository.SaveDraftAsync(version);
+            var review = await repository.ReviewAsync(policyId, version.VersionId, [simulation]);
+            Assert.True(await repository.ActivateAsync(policyId, review.ReviewId));
+        }
+
+        var ownerOnly = new PolicyVersion(a, policyId, Guid.NewGuid(), [Allow("support", RowScope.ActorOwned)]);
+        await repository.SaveDraftAsync(ownerOnly);
+        await AssertDenied(a, human); // Draft is never used.
+        var firstReview = await repository.ReviewAsync(policyId, ownerOnly.VersionId, [simulation]);
+        Assert.True(await repository.ActivateAsync(policyId, firstReview.ReviewId));
+        var allowed = await Get(a, human);
+        Assert.Equal(HttpStatusCode.OK, allowed.Status);
+        using var projection = JsonDocument.Parse(allowed.Body);
+        Assert.Equal(ownerOnly.VersionId, projection.RootElement.GetProperty("policyVersionId").GetGuid());
+        var fields = projection.RootElement.GetProperty("fields");
+        Assert.Equal(2, fields.EnumerateObject().Count());
+        Assert.Equal("Synthetic Customer", fields.GetProperty("name").GetString());
+        Assert.Equal(PolicyEvaluator.Mask, fields.GetProperty("email").GetString());
+        Assert.DoesNotContain("SYNTHETIC-ONLY", allowed.Body);
+        Assert.DoesNotContain("synthetic@example.invalid", allowed.Body);
+        await AssertDenied(a, Machine(machine)); // The agent does not own this row.
+
+        var scopedAllow = new PolicyVersion(a, policyId, Guid.NewGuid(), [
+            Allow("support", RowScope.Workspace),
+            new PolicyRule(Guid.NewGuid(), RuleEffect.Deny, "customer", "read", "reader", "support", RowScope.ActorOwned, [], [])
+        ]);
+        await Activate(scopedAllow);
+        await AssertDenied(a, human); // Explicit deny beats workspace allow.
+        Assert.Equal(HttpStatusCode.OK, (await Get(a, Machine(machine))).Status);
+        await AssertDenied(a, Machine(wrongScope));
+        Assert.True(await credentials.RevokeAsync(machine.Credential.CredentialId));
+        await AssertDenied(a, Machine(machine));
+
+        var wrongPurpose = new PolicyVersion(a, policyId, Guid.NewGuid(), [Allow("admin", RowScope.Workspace)]);
+        await Activate(wrongPurpose);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Get(a, human, spoofPurpose: true)).Status);
+        var rollback = await repository.ReviewAsync(policyId, ownerOnly.VersionId, [simulation]);
+        Assert.True(await repository.ActivateAsync(policyId, rollback.ReviewId));
+        Assert.Equal(HttpStatusCode.OK, (await Get(a, human)).Status);
+        await Sql("DELETE FROM chronicle_gate.role_permissions WHERE workspace_id=@a AND role_id=@reader AND permission='demo:customer:read'");
+        await AssertDenied(a, human);
+    }
+
+    [Fact]
     public async Task NoDatabaseConfigurationDisablesProbe()
     {
         await using var app = BuildApp(new Dictionary<string, string?>
@@ -153,6 +295,8 @@ public sealed class GatewayAuthTests
         using var client = app.GetTestClient();
         using var result = await client.GetAsync($"/api/workspaces/{Guid.NewGuid():D}/access-check");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, result.StatusCode);
+        using var demo = await client.GetAsync($"/api/workspaces/{Guid.NewGuid():D}/demo/customer");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, demo.StatusCode);
     }
 
     private static WebApplication BuildApp(Dictionary<string, string?> data)
@@ -161,10 +305,12 @@ public sealed class GatewayAuthTests
         builder.WebHost.UseTestServer();
         builder.Configuration.AddInMemoryCollection(data);
         builder.Services.AddGatewayAccessProbe(builder.Configuration);
+        builder.Services.AddSyntheticCustomerAccess(builder.Configuration);
         builder.Services.Replace(ServiceDescriptor.Singleton<TimeProvider>(new FixedClock()));
         var app = builder.Build();
         app.UseRateLimiter();
         app.MapGatewayAccessProbe();
+        app.MapSyntheticCustomerAccess();
         return app;
     }
 

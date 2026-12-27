@@ -19,6 +19,14 @@
 !services/identity/**/*.cs
 !services/identity/*.cs
 !services/identity/*.csproj
+!services/policy-engine/
+!services/policy-engine/**/*.cs
+!services/policy-engine/*.cs
+!services/policy-engine/*.csproj
+!services/policy-store/
+!services/policy-store/**/*.cs
+!services/policy-store/*.cs
+!services/policy-store/*.csproj
 **/obj/
 **/bin/
 **/.env
