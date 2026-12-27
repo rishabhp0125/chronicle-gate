@@ -12,6 +12,7 @@ public sealed class RabbitMqOutboxTransport
     private static readonly JsonSerializerOptions WireOptions = new()
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        RespectRequiredConstructorParameters = true,
         MaxDepth = 8
     };
     private readonly Guid _workspaceId;

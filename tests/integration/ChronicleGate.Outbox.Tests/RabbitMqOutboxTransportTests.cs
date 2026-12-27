@@ -47,7 +47,9 @@ public sealed class RabbitMqOutboxTransportTests
         // Malformed data from a broker producer is discarded without invoking business code.
         var factory = new ConnectionFactory { Uri = endpoint };
         await using var connection = await factory.CreateConnectionAsync(cancellationToken: deadline.Token);
-        await using var channel = await connection.CreateChannelAsync(cancellationToken: deadline.Token);
+        await using var channel = await connection.CreateChannelAsync(
+            new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true),
+            deadline.Token);
         await channel.BasicPublishAsync(exchange: "", routingKey: a.QueueName, mandatory: true,
             basicProperties: new BasicProperties { ContentType = "application/json", MessageId = ev.EventId.ToString("D") },
             body: "not-json"u8.ToArray(), cancellationToken: deadline.Token);
