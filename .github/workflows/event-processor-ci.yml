@@ -1,0 +1,27 @@
+name: Audit journal integration tests
+on:
+  push:
+    paths:
+      - 'services/event-processor/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.EventProcessor.Tests/**'
+      - '.github/workflows/event-processor-ci.yml'
+  pull_request:
+    paths:
+      - 'services/event-processor/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.EventProcessor.Tests/**'
+      - '.github/workflows/event-processor-ci.yml'
+permissions:
+  contents: read
+jobs:
+  audit-journal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test actual PostgreSQL audit chain and tenant isolation
+        run: dotnet test tests/integration/ChronicleGate.EventProcessor.Tests/ChronicleGate.EventProcessor.Tests.csproj -c Release
