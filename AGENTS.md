@@ -26,3 +26,7 @@ Use one scoped issue per feature/subtask, naming branches `feature/<issue>-<slug
 ## Recurring work instructions
 
 A recurring run should first verify identity/repo, current branch and lock status. If verification becomes blocked, do setup-only verification and return exact status. Otherwise select next issue according to docs/ROADMAP.md; claim scope, delegate within available agent limits, implement on isolated branches, test, commit meaningful verified changes, open/update PR, and give a concise progress report with SHA/PR links, tests run, missing checks and blockers. Do not generate commits merely to make a calendar green. Stop when blocked; never store secrets or tokens in source, logs or chat.
+
+## Owner-approved 2.0 transition (Dec 28)
+
+Preserve existing setup gates and all original CG-01–20 obligations. Issue #87 / CG2-00 authorizes additive 2.0 scope, **only after the documentation transition PR is merged with actual required checks green**. Follow current ROADMAP active 2.0 dates; do not reset completed work. One lead chooses shared contracts/migrations, allocates non-overlapping agent tasks, reviews results, checks current HEAD, merges only checked matching PR heads. Use meaningful issue-linked diffs, test evidence and durable checkpoints. No intentional duplicate or overlapping work. Six-engine flagship and original acceptance required; no paid hosting or AI, no purchased credits; preserve $0 combined budget. Existing EchoGraph scope unchanged.
