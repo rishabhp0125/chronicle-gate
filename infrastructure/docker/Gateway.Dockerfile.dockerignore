@@ -14,6 +14,11 @@
 !packages/persistence/**/*.cs
 !packages/persistence/*.cs
 !packages/persistence/*.csproj
+!packages/developer-sdk/
+!packages/developer-sdk/**/
+!packages/developer-sdk/**/*.cs
+!packages/developer-sdk/*.cs
+!packages/developer-sdk/*.csproj
 !services/
 !services/identity/
 !services/identity/**/*.cs
@@ -27,6 +32,11 @@
 !services/policy-store/**/*.cs
 !services/policy-store/*.cs
 !services/policy-store/*.csproj
+!services/event-processor/
+!services/event-processor/**/
+!services/event-processor/**/*.cs
+!services/event-processor/*.cs
+!services/event-processor/*.csproj
 **/obj/
 **/bin/
 **/.env

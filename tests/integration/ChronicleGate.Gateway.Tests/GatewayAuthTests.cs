@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using ChronicleGate.Gateway;
+using ChronicleGate.EventProcessor;
+using ChronicleGate.DeveloperSdk;
 using ChronicleGate.Identity;
 using ChronicleGate.Persistence;
 using ChronicleGate.Policy;
@@ -152,6 +154,8 @@ public sealed class GatewayAuthTests
         await tenantMigrations.Database.MigrateAsync();
         await using var policyMigrations = new PolicyMigrationContext(PolicyMigrationContext.CreateOptions(cs));
         await policyMigrations.Database.MigrateAsync();
+        await using var auditMigrations = new AuditMigrationContext(AuditMigrationContext.CreateOptions(cs));
+        await auditMigrations.Database.MigrateAsync();
 
         var a = Guid.NewGuid();
         var b = Guid.NewGuid();
@@ -160,6 +164,7 @@ public sealed class GatewayAuthTests
         var readerRole = Guid.NewGuid();
         var adminRole = Guid.NewGuid();
         var policyId = Guid.NewGuid();
+        var resourceId = Guid.NewGuid();
         await using var db = new NpgsqlConnection(cs);
         await db.OpenAsync();
         async Task Sql(string sql)
@@ -203,23 +208,40 @@ public sealed class GatewayAuthTests
             ["ChronicleGate:Demo:EnableSyntheticCustomer"] = "true",
             ["ChronicleGate:Demo:WorkspaceId"] = a.ToString("D"),
             ["ChronicleGate:Demo:CustomerPolicyId"] = policyId.ToString("D"),
-            ["ChronicleGate:Demo:CustomerOwnerId"] = owner.ToString("D")
+            ["ChronicleGate:Demo:CustomerOwnerId"] = owner.ToString("D"),
+            ["ChronicleGate:Demo:CustomerResourceId"] = resourceId.ToString("D")
         });
         await app.StartAsync();
         using var client = app.GetTestClient();
         var human = "Bearer " + Jwt(a, owner, key, Now);
 
-        async Task<(HttpStatusCode Status, string Body)> Get(Guid workspace, string? auth, bool spoofPurpose = false)
+        var injectedCorrelation = Guid.NewGuid();
+        var injectedCausation = Guid.NewGuid();
+        const string injectedTrace = "11111111111111111111111111111111";
+        async Task<(HttpStatusCode Status, string Body, Guid? Correlation)> Get(Guid workspace, string? auth, bool spoofPurpose = false)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get,
                 $"/api/workspaces/{workspace:D}/demo/customer" + (spoofPurpose ? "?purpose=admin" : ""));
             if (auth is not null) request.Headers.TryAddWithoutValidation("Authorization", auth);
             if (spoofPurpose) request.Headers.TryAddWithoutValidation("X-Purpose", "admin");
+            // Even an authenticated client may not supply trusted trace topology.
+            request.Headers.TryAddWithoutValidation("traceparent", $"00-{injectedTrace}-1111111111111111-01");
+            request.Headers.TryAddWithoutValidation("cg-correlation-id", injectedCorrelation.ToString("D"));
+            request.Headers.TryAddWithoutValidation("cg-causation-id", injectedCausation.ToString("D"));
+            request.Headers.TryAddWithoutValidation("baggage", "private=ignored");
             using var response = await client.SendAsync(request);
             Assert.True(response.Headers.CacheControl?.NoStore == true);
             var body = await response.Content.ReadAsStringAsync();
             if (response.StatusCode != HttpStatusCode.OK) Assert.Empty(body);
-            return (response.StatusCode, body);
+            Guid? correlation = response.Headers.TryGetValues(TraceEnvelope.CorrelationHeader, out var values)
+                ? Guid.Parse(values.Single()) : null;
+            if (response.StatusCode == HttpStatusCode.OK)
+            {
+                Assert.NotNull(correlation);
+                Assert.NotEqual(injectedCorrelation, correlation.Value);
+            }
+            else Assert.Null(correlation);
+            return (response.StatusCode, body, correlation);
         }
 
         await AssertDenied(a, human); // No version, default deny.
@@ -277,6 +299,61 @@ public sealed class GatewayAuthTests
         var rollback = await repository.ReviewAsync(policyId, ownerOnly.VersionId, [simulation]);
         Assert.True(await repository.ActivateAsync(policyId, rollback.ReviewId));
         Assert.Equal(HttpStatusCode.OK, (await Get(a, human)).Status);
+
+        // A committed access journal must precede any allowed field response.
+        // Simulate an unavailable audit schema only inside this disposable fixture.
+        await Sql("ALTER TABLE chronicle_gate.audit_records RENAME TO audit_records_unavailable");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await Get(a, human)).Status);
+        await Sql("ALTER TABLE chronicle_gate.audit_records_unavailable RENAME TO audit_records");
+
+        // Every actual post-authentication decision is journaled; pre-auth/mismatched-tenant
+        // denials cannot create foreign records or smuggle client-supplied identifiers.
+        await using (var query = new NpgsqlCommand("""
+            SELECT workspace_id,actor_id,resource_id,policy_version_id,kind,outcome,
+                correlation_id,causation_id,trace_id,span_id,sequence
+            FROM chronicle_gate.audit_records ORDER BY sequence
+            """, db))
+        {
+            await using var audit = await query.ExecuteReaderAsync();
+            int count = 0, allows = 0;
+            var correlationIds = new HashSet<Guid>();
+            while (await audit.ReadAsync())
+            {
+                count++;
+                Assert.Equal(a, audit.GetGuid(0));
+                Assert.Contains(audit.GetGuid(1), new[] { owner, agent });
+                Assert.Equal(resourceId, audit.GetGuid(2));
+                if (count <= 2) Assert.True(audit.IsDBNull(3));
+                else Assert.False(audit.IsDBNull(3));
+                Assert.Equal((int)AuditKind.AccessDecision, audit.GetInt32(4));
+                if (audit.GetInt32(5) == (int)AuditOutcome.Allowed) allows++;
+                else Assert.Equal((int)AuditOutcome.Denied, audit.GetInt32(5));
+                var loggedCorrelation = audit.GetGuid(6);
+                Assert.True(correlationIds.Add(loggedCorrelation));
+                Assert.NotEqual(injectedCorrelation, loggedCorrelation);
+                Assert.True(audit.IsDBNull(7));
+                Assert.NotEqual(injectedTrace, audit.GetString(8));
+                Assert.Matches("^[0-9a-f]{32}$", audit.GetString(8));
+                Assert.Matches("^[0-9a-f]{16}$", audit.GetString(9));
+                Assert.Equal((long)count, audit.GetInt64(10));
+                if (loggedCorrelation == allowed.Correlation)
+                {
+                    Assert.Equal(ownerOnly.VersionId, audit.GetGuid(3));
+                    Assert.Equal((int)AuditOutcome.Allowed, audit.GetInt32(5));
+                }
+            }
+            Assert.Equal(8, count);
+            Assert.Equal(3, allows);
+            Assert.Contains(allowed.Correlation!.Value, correlationIds);
+        }
+
+        await using (var verification = await db.BeginTransactionAsync())
+        {
+            var integrity = await new AuditJournal(a).VerifyAsync(verification);
+            Assert.Equal(AuditIntegrity.Verified, integrity.Integrity);
+            Assert.Equal(8L, integrity.CheckedRecords);
+            await verification.CommitAsync();
+        }
         await Sql("DELETE FROM chronicle_gate.role_permissions WHERE workspace_id=@a AND role_id=@reader AND permission='demo:customer:read'");
         await AssertDenied(a, human);
     }
