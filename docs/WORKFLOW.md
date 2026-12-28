@@ -25,3 +25,7 @@ One dedicated ChronicleGate context and one distinct EchoGraph context; no cross
 ## Quality and budget
 
 CI quality gate: compile/lint, appropriate tests, dependency/container scan, review, merge, deployment health/smoke only after authorization. Standard free-runner workflows for public repository subject to actual available entitlement. Keep secrets in approved provider secret stores, use least privileges, disable unnecessary exposure. Do not start hosting or register billing during setup. Any $0 violation, plan uncertainty, privacy/authorization issue or unresolved test failure blocks release.
+
+## 2.0 development handoff
+
+At each session read current main, open PRs/issues, previous checkpoint, ROADMAP active 2.0 section and acceptance. Finish or safely checkpoint existing work before opening more. Assign non-overlapping subagents product slices, test or review; lead owns shared contracts, migrations, integration/security review and final CI. Use actual run results and PR links; report incomplete, unsupported or blocked work honestly. No artificial activity or unverified completion claims. If usage interrupts, resume from last durable issue/branch/commit, not presumed in-memory state. Keep combined hosting $0 and no paid credits. Eight ChronicleGate slots daily, four EchoGraph; no overlapping writes. Feb 5 full target, Feb 19 contingency; stop early only after observed release acceptance.
