@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { fetchGatewayHealth, type GatewayHealth } from './gateway.ts';
 import './styles.css';
+import { PolicyEditor } from './PolicyEditor.tsx';
 
 type Check =
   | { kind: 'loading' }
@@ -61,6 +62,7 @@ function Console() {
             <a href="#main" className="nav-item active" aria-current="page">
               <span aria-hidden="true" className="nav-icon">▦</span> Overview
             </a>
+            <a href="#policies" className="nav-item"><span aria-hidden="true" className="nav-icon">◇</span> Policies</a>
           </nav>
           <div className="rail-footer"><span className="small-dot" /> Early implementation</div>
         </aside>
@@ -105,9 +107,10 @@ function Console() {
                 <span>Process liveness only; dependency readiness is not checked.</span>
               </div>
             </section>
+            <PolicyEditor />
             <div className="note">
               <h2>What is available now</h2>
-              <p>The gateway exposes process liveness and deployment profile information. Authentication, policy evaluation, tracing, lineage and replay are not connected in this foundation.</p>
+              <p>The overview checks process liveness only. This console supports local policy drafts; authenticated server persistence, simulation and activation are not wired here.</p>
             </div>
           </div>
         </main>
