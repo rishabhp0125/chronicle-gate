@@ -1,0 +1,35 @@
+name: Deterministic incident findings tests
+on:
+  push:
+    paths:
+      - 'services/incident-analysis/**'
+      - 'services/replay-engine/**'
+      - 'services/event-processor/**'
+      - 'demo/commerce/**'
+      - 'packages/outbox/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.Incident.Tests/**'
+      - '.github/workflows/incident-analysis-ci.yml'
+  pull_request:
+    paths:
+      - 'services/incident-analysis/**'
+      - 'services/replay-engine/**'
+      - 'services/event-processor/**'
+      - 'demo/commerce/**'
+      - 'packages/outbox/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.Incident.Tests/**'
+      - '.github/workflows/incident-analysis-ci.yml'
+permissions:
+  contents: read
+jobs:
+  incidents:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test deterministic findings and real PostgreSQL evidence isolation
+        run: dotnet test tests/integration/ChronicleGate.Incident.Tests/ChronicleGate.Incident.Tests.csproj -c Release
