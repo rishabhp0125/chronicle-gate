@@ -1,0 +1,25 @@
+name: Transient Redis cache and fallback tests
+on:
+  push:
+    paths:
+      - 'packages/cache/**'
+      - 'tests/integration/ChronicleGate.Cache.Tests/**'
+      - '.github/workflows/cache-ci.yml'
+  pull_request:
+    paths:
+      - 'packages/cache/**'
+      - 'tests/integration/ChronicleGate.Cache.Tests/**'
+      - '.github/workflows/cache-ci.yml'
+permissions:
+  contents: read
+jobs:
+  cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test bounded fallback and actual disposable Redis
+        run: dotnet test tests/integration/ChronicleGate.Cache.Tests/ChronicleGate.Cache.Tests.csproj -c Release
