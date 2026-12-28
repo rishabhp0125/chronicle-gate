@@ -1,0 +1,31 @@
+name: Replay reconstruction tests
+on:
+  push:
+    paths:
+      - 'services/replay-engine/**'
+      - 'demo/commerce/**'
+      - 'packages/outbox/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.Replay.Tests/**'
+      - '.github/workflows/replay-ci.yml'
+  pull_request:
+    paths:
+      - 'services/replay-engine/**'
+      - 'demo/commerce/**'
+      - 'packages/outbox/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.Replay.Tests/**'
+      - '.github/workflows/replay-ci.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test deterministic reducer and actual PostgreSQL historical reconstruction
+        run: dotnet test tests/integration/ChronicleGate.Replay.Tests/ChronicleGate.Replay.Tests.csproj -c Release
