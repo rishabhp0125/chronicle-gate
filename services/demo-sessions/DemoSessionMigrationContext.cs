@@ -1,0 +1,45 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
+
+namespace ChronicleGate.DemoSessions;
+
+// Explicitly apply tenant migrations first. No startup or hosted migrations.
+public sealed class DemoSessionMigrationContext(DbContextOptions<DemoSessionMigrationContext> options) : DbContext(options)
+{
+    public static DbContextOptions<DemoSessionMigrationContext> CreateOptions(string cs) =>
+        new DbContextOptionsBuilder<DemoSessionMigrationContext>().UseNpgsql(cs,
+            x => x.MigrationsHistoryTable("__CGDemoSessionMigrations","public")).Options;
+}
+
+[DbContext(typeof(DemoSessionMigrationContext))]
+[Migration("20261228000200_AnonymousDemoSessions")]
+public sealed class InitialDemoSessions : Migration
+{
+    protected override void Up(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+        CREATE TABLE chronicle_gate.anonymous_demo_sessions (
+            slot smallint PRIMARY KEY CHECK (slot BETWEEN 1 AND 64),
+            session_id uuid NOT NULL UNIQUE CHECK (session_id <> '00000000-0000-0000-0000-000000000000'),
+            workspace_id uuid NOT NULL UNIQUE REFERENCES chronicle_gate.workspaces(workspace_id),
+            proof_digest bytea NOT NULL CHECK (octet_length(proof_digest)=32),
+            issued_at timestamptz NOT NULL,
+            expires_at timestamptz NOT NULL,
+            revoked boolean NOT NULL DEFAULT false,
+            used_actions integer NOT NULL DEFAULT 0 CHECK (used_actions BETWEEN 0 AND 32),
+            CHECK (expires_at > issued_at AND expires_at <= issued_at + interval '15 minutes')
+        );
+        REVOKE ALL ON chronicle_gate.anonymous_demo_sessions FROM PUBLIC;
+        """);
+
+    protected override void Down(MigrationBuilder migrationBuilder) =>
+        migrationBuilder.Sql("DROP TABLE chronicle_gate.anonymous_demo_sessions;");
+}
+
+[DbContext(typeof(DemoSessionMigrationContext))]
+public sealed class DemoSessionMigrationSnapshot : ModelSnapshot
+{
+    protected override void BuildModel(ModelBuilder modelBuilder) => modelBuilder
+        .HasAnnotation("ProductVersion","10.0.0").HasAnnotation("Relational:MaxIdentifierLength",63)
+        .HasAnnotation("Npgsql:ValueGenerationStrategy",NpgsqlValueGenerationStrategy.IdentityByDefaultColumn);
+}

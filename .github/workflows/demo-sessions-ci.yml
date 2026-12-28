@@ -1,0 +1,27 @@
+name: Anonymous demo session integration tests
+on:
+  push:
+    paths:
+      - 'services/demo-sessions/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.DemoSessions.Tests/**'
+      - '.github/workflows/demo-sessions-ci.yml'
+  pull_request:
+    paths:
+      - 'services/demo-sessions/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.DemoSessions.Tests/**'
+      - '.github/workflows/demo-sessions-ci.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-demo-sessions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test actual PostgreSQL isolated session credentials and admission/action quotas
+        run: dotnet test tests/integration/ChronicleGate.DemoSessions.Tests/ChronicleGate.DemoSessions.Tests.csproj -c Release
