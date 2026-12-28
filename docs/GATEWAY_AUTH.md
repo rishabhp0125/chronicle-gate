@@ -4,11 +4,11 @@ The access-check route `GET /api/workspaces/{workspaceId}/access-check` verifies
 
 The first-party human path uses `Authorization: Bearer <JWT>`, verified with a dedicated configured key, issuer, audience, expiry and workspace identity before any workspace lookup. JWT role/scope claims are ignored. Machine credentials use `Authorization: ChronicleGate <credential-id>.<secret>`; URL workspace and credential ID are untrusted candidates for lookup only. The scoped private credential digest is validated before role or resource access and the current persisted identity, role assignment and exact permission grant are checked. No raw credential is stored in PostgreSQL; no requests should log authorization headers. The probe uses fresh reads, not cached authorization decisions. `GatewayAuthenticator.AuthenticateAsync` returns a trusted request-bound identity for one explicitly requested permission only after all these checks pass. This context must not be reused across requests.
 
-Server configuration variables (never commit actual values): `ChronicleGate__Auth__Postgres` (trusted database connection string), `ChronicleGate__Auth__JwtIssuer`, `ChronicleGate__Auth__JwtAudience`, and `ChronicleGate__Auth__JwtKeyBase64` (base64 dedicated random key, at least 32 bytes). Omitting the database configuration disables the probe. For machine-only mode omit all JWT settings; partial or invalid JWT configuration disables the probe. Store secrets only via the authorized server secret store. Require secure transport at deployment; no login or token issuance is provided. Configure the tenant schema explicitly before use, not automatically at startup.
+Server configuration variables (never commit actual values): `ChronicleGate__Auth__Postgres` (trusted database connection string), `ChronicleGate__Auth__JwtIssuer`, `ChronicleGate__Auth__JwtAudience`, and `ChronicleGate__Auth__JwtKeyBase64` (base64 dedicated random key, at least 32 bytes). Omitting the database configuration disables the probe. For machine-only mode omit all JWT settings; partial or invalid JWT configuration disables the probe. Store secrets only via the authorized server secret store. Require secure transport at deployment; the basic authentication path has no login or token issuance (see the optional private synthetic session module below). Configure the tenant schema explicitly before use, not automatically at startup.
 
-The `chronicle_gate.role_permissions` table uses a composite workspace/role foreign key. The migration backfills `gateway:probe` only for existing `gateway-probe` roles to preserve existing probe behavior; any future role or permission needs an explicit grant, never a role-name inference. Removing a grant or assignment immediately denies subsequent requests. No public role editor or issuance endpoint is provided.
+The `chronicle_gate.role_permissions` table uses a composite workspace/role foreign key. The migration backfills `gateway:probe` only for existing `gateway-probe` roles to preserve existing probe behavior; any future role or permission needs an explicit grant, never a role-name inference. Removing a grant or assignment immediately denies subsequent requests. No public role editor or public signup endpoint is provided.
 
-Remaining: secure login/issuer/key rotation, human session-level revocation, generalized resource authorization, access-check audit, endpoint-specific hardening and release validation. Persisted grants are necessary but not sufficient for domain-resource authorization. Never assume this probe suffices for access to domain data.
+Remaining: general secure login/issuer/key rotation, generalized resource authorization, access-check audit, endpoint-specific hardening and release validation. Persisted grants are necessary but not sufficient for domain-resource authorization. Never assume this probe suffices for access to domain data.
 
 Disposable HTTP integration tests use real PostgreSQL migrations, credentials and explicit grant lookup, including cross-tenant denial and permission revocation; run `dotnet test tests/integration/ChronicleGate.Gateway.Tests/ChronicleGate.Gateway.Tests.csproj -c Release` with Docker and .NET 10.
 
@@ -38,4 +38,52 @@ The configured synthetic workspace can optionally manage just its registered cus
 
 Disabled unless the full customer demo configuration is valid AND `ChronicleGate__Demo__EnablePolicyManagement=true`. Never configure this against real records. Uses the existing human JWT validator and requires the exact persisted `demo:policy:manage` grant PLUS current active human policy-admin membership; the repository rechecks and locks the current admin membership and permission through commit. Machine credentials are denied even with both grants. No caller chooses workspace beyond authenticated route comparison, policy ID, version ID for drafts, row, resource, action, purpose or simulation data. Input is strict JSON with unknown/duplicate properties rejected, 32 KiB and 32-rule caps, shared rate limit, generic errors and no-store responses. Missing credentials return 401, forbidden actor/workspace 403, disabled/unavailable service 503; malformed payloads 400 or 413/415. No SQL details, tokens or raw simulation projections are returned.
 
-Only synthetic selectors and approved fields are exposed. Policy activation history in PostgreSQL records actor, review and generation. Per-request human token validation is outside the data transaction; no public admin UI, arbitrary policy management, token issuance, human session revocation, or production readiness is claimed. The integration test uses real migrated PostgreSQL and HTTP to check authorization and revocation, immutable drafts, server case counts, explicit reviewed activation and stale review rejection.
+Only synthetic selectors and approved fields are exposed. Policy activation history in PostgreSQL records actor, review and generation. Per-request human token validation is outside the data transaction; no public admin UI, arbitrary policy management, general login or production readiness is claimed. Optional private synthetic human sessions are described below. The integration test uses real migrated PostgreSQL and HTTP to check authorization and revocation, immutable drafts, server case counts, explicit reviewed activation and stale review rejection.
+
+
+## Opt-in private synthetic operator sessions (CG-03e / CG-17a foundation)
+
+This narrow addition is not a public signup or general login system. In a registered synthetic workspace,
+a trusted operator can mint short-lived revocable first-party human JWTs for exactly one configured
+existing active human identity. No requester-selected actor, workspace, role, grant, lifetime or claims are
+accepted. Apply tenant migrations, including `HumanSessions`, explicitly; the gateway does not migrate,
+seed, provision, or contact external services during startup. Never configure this feature with real data.
+
+In addition to the full synthetic customer and JWT configuration, the operator must explicitly set
+`ChronicleGate__Demo__EnableHumanSessions=true`, `ChronicleGate__Demo__SessionActorId` (existing synthetic
+human GUID in the configured workspace) and `ChronicleGate__Demo__BootstrapSha256Hex` (64-hex SHA-256
+digest of a dedicated CSPRNG-generated 32-byte bootstrap secret, itself represented as 64 hex chars).
+Keep the bootstrap secret and digest private and provision using secure operator-only channels; never
+include either, the JWT signing key or bearer tokens in logs, source, URLs or browser storage. Do not
+configure issuer keys shared with another project or any third-party token issuer.
+
+- Over trusted HTTPS only, send a bodyless POST to `/api/workspaces/{workspaceId}/demo/session` with
+  `Authorization: ChronicleGateDemo <bootstrap-secret-as-64-hex>`. Returns 201 with a server-signed
+  10-minute access token and expiration; missing or invalid credentials return 401/403, wrong workspace
+  returns 403, body input 400, disabled/unavailable 503. Responses are no-store.
+- Use the returned bearer token only for routes permitted by the operator's current persisted explicit
+  grants. Human JWTs within the configured workspace must now reference a current unrevoked session
+  (UUID `jti`); disabling session issuance does not turn minted tokens into legacy sessionless tokens.
+  Missing/invalid session configuration with opt-in enabled disables gateway authentication rather than
+  silently falling back. Existing sessionless JWTs outside the configured workspace retain their normal
+  behavior; machine proof and scope checks are unchanged.
+- Bodyless HTTPS POST to `/api/workspaces/{workspaceId}/demo/session/revoke` with that bearer token
+  revokes just its own session (204, idempotent). The customer audit and policy mutation transactions
+  re-check and share-lock the session row through commit, preventing concurrent revocation from
+  racing a committed access decision or policy change. An expired or revoked token cannot start new
+  authorized requests. Requests already in flight can complete before the revocation commits.
+- Eight session rows per configured workspace within this issuance path, serialized with a transaction
+  advisory lock. Revoked/expired rows are pruned during new issuance; no background keep-alive.
+  Cap reached returns 429; shared 120/minute rate limiter remains in force. No JWT, bootstrap proof or
+  signing secret is persisted in the database. The session table contains only opaque identifiers and
+  lifetime/revocation metadata with a tenant composite foreign key.
+
+For this private operator path, valid TLS scheme recognition is mandatory; TLS termination/proxy
+configuration has not been validated for a hosted service and must not be inferred from client-supplied
+forwarding headers. Other existing domain endpoints retain their earlier transport requirements. The
+actual disposable PostgreSQL/HTTP integration test exercises scope, identity, wrong proof, plaintext
+rejection, disabled/partial opt-in, legacy bypass prevention, live store failure, concurrent cap, expiry,
+revocation, customer access and policy mutation denial. The operator bootstrap is not anonymous isolated
+demo creation, public authentication, broad identity administration, refresh/login, persistent browser
+session storage, or production readiness. A public demo still needs isolated per-session tenants,
+quotas, retention, authorized UI workflows, secure deployment and acceptance validation.

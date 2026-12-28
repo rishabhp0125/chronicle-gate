@@ -114,6 +114,19 @@ public sealed class GatewaySyntheticCustomer
             granted &= await credential.ExecuteScalarAsync(ct) is not null;
         }
 
+        // A session-bound human must still be live in the same transaction that commits audit.
+        if (authorization.HumanSessionId is Guid sessionId)
+        {
+            await using var session = Command("""
+                SELECT 1 FROM chronicle_gate.human_sessions
+                WHERE workspace_id=@w AND identity_id=@i AND session_id=@session
+                  AND NOT is_revoked AND issued_at<=@now AND expires_at>@now FOR SHARE
+                """);
+            session.Parameters.AddWithValue("session", sessionId);
+            session.Parameters.AddWithValue("now", now.ToUniversalTime());
+            granted &= await session.ExecuteScalarAsync(ct) is not null;
+        }
+
         await using var pointer = new NpgsqlCommand("""
             SELECT active_version_id FROM chronicle_gate.policies
             WHERE workspace_id=@w AND policy_id=@p FOR SHARE
@@ -205,3 +218,4 @@ public static class GatewaySyntheticCustomerEndpoints
         return endpoints;
     }
 }
+

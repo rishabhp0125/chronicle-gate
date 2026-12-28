@@ -71,7 +71,8 @@ public sealed class GatewayPolicyManagement
             if (size > MaxBody) return Results.StatusCode(413);
             using var payload = JsonDocument.Parse(buffer.AsMemory(0, size), new JsonDocumentOptions { MaxDepth = 8 });
             var input = payload.RootElement;
-            var store = new PolicyRepository(connectionString!, workspaceId, authorization.Identity.IdentityId, Permission);
+            var store = new PolicyRepository(connectionString!, workspaceId, authorization.Identity.IdentityId, Permission,
+                authorization.HumanSessionId, authorization.HumanSessionId is not null ? clock.GetUtcNow() : null);
             switch (operation)
             {
                 case "drafts":
@@ -190,3 +191,4 @@ public static class GatewayPolicyManagementEndpoints
         return endpoints;
     }
 }
+

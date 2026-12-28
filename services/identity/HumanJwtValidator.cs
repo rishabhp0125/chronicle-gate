@@ -5,7 +5,7 @@ using Microsoft.IdentityModel.Tokens;
 namespace ChronicleGate.Identity;
 
 // A validated lookup key, not an authorization decision. Never deserialize from requests.
-public sealed record HumanJwtSubject(Guid WorkspaceId, Guid IdentityId);
+public sealed record HumanJwtSubject(Guid WorkspaceId, Guid IdentityId, Guid? SessionId = null);
 
 /// <summary>
 /// Validates the narrow first-party human access-token profile. Trust the configured issuer,
@@ -104,7 +104,15 @@ public sealed class HumanJwtValidator
                 return null;
 
             // Ignore asserted scopes and roles: only a trusted tenant-scoped lookup can grant them.
-            return new HumanJwtSubject(workspaceId, identityId);
+            Guid? sessionId = null;
+            if (claims.TryGetProperty("jti", out var session))
+            {
+                if (session.ValueKind != JsonValueKind.String ||
+                    !Guid.TryParseExact(session.GetString(), "D", out var parsed) || parsed == Guid.Empty)
+                    return null;
+                sessionId = parsed;
+            }
+            return new HumanJwtSubject(workspaceId, identityId, sessionId);
         }
         catch (SecurityTokenException) { return null; }
         catch (ArgumentException) { return null; }
@@ -121,7 +129,8 @@ public sealed class HumanJwtValidator
         string? requestedPermission, IEnumerable<RoleGrant>? assignedGrants, DateTimeOffset now)
     {
         var subject = Validate(token, now);
-        if (subject is null || identity is null || identity.Kind != IdentityKind.Human ||
+        // Session-bound tokens require a persisted live-session check beyond this standalone helper.
+        if (subject is null || subject.SessionId is not null || identity is null || identity.Kind != IdentityKind.Human ||
             subject.WorkspaceId != requestedWorkspaceId || subject.WorkspaceId != identity.WorkspaceId ||
             subject.IdentityId != identity.IdentityId)
             return false;
@@ -155,3 +164,4 @@ public sealed class HumanJwtValidator
         catch (ArgumentOutOfRangeException) { return false; }
     }
 }
+
