@@ -36,10 +36,13 @@ public sealed class DemoRetentionTests
                 Assert.Equal(DemoAdmission.Issued,result.Status);
                 sessions.Add(Assert.IsType<IssuedDemoSession>(result.Session));
             }
-            await Sql("""
+            // This early statement has no parameters, and does not use the later fixture IDs.
+            await using var advanceConnection=await database.OpenConnectionAsync(ct);
+            await using var advance=new NpgsqlCommand("""
                 UPDATE chronicle_gate.anonymous_demo_sessions
                 SET issued_at=clock_timestamp()-interval '16 minutes',expires_at=clock_timestamp()-interval '2 minutes'
-                """);
+                """,advanceConnection);
+            await advance.ExecuteNonQueryAsync(ct);
         }
         var protectedSession=sessions[0];
         var oldSession=sessions[1];
