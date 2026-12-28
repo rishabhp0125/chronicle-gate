@@ -110,7 +110,7 @@ function Console() {
             <PolicyEditor />
             <div className="note">
               <h2>What is available now</h2>
-              <p>The overview checks process liveness only. This console supports local policy drafts; authenticated server persistence, simulation and activation are not wired here.</p>
+              <p>The overview checks process liveness only. Local policy drafts are available. Private operator policy actions require an explicitly enabled secure environment; no public demo is exposed.</p>
             </div>
           </div>
         </main>

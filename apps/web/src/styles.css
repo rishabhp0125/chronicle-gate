@@ -99,3 +99,16 @@ code { background: #e6ebf4; border-radius: 5px; color: #284575; padding: 4px 8px
 .policy-validation { color:var(--error); background:var(--error-bg); padding:10px; border-radius:6px; margin-top:8px; }
 @media(max-width:900px) { .policy-layout { grid-template-columns:1fr; } }
 @media(max-width:450px) { .policy-inputs { grid-template-columns:1fr; } .policy-layout { padding:15px; } }
+
+.operator-controls { border-top:1px solid var(--border); padding:24px; }
+.operator-form { display:grid; gap:12px; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:end; margin:14px 0; }
+.operator-form label { display:block; font-size:13px; font-weight:650; }
+.operator-form input { display:block; margin-top:5px; padding:9px; width:100%; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:inherit; font:inherit; }
+.operator-form button { justify-self:start; }
+.operator-actions { margin-top:12px; }
+.operator-review { margin-top:15px; padding:16px; border:1px solid var(--border); border-radius:8px; }
+.operator-review h3 { font-size:16px; margin:0; }
+.operator-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin:14px 0; }
+.operator-metrics dd { font-size:18px; }
+.operator-review label { display:block; margin:12px 0; }
+@media(max-width:720px) { .operator-form { grid-template-columns:1fr; } .operator-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }

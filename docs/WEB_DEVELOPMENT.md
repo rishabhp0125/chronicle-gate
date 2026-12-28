@@ -14,10 +14,43 @@ npm run dev
 
 Open the Vite development URL printed by the terminal. Its local proxy sends /health requests to the actual gateway at 127.0.0.1:5083. Stop the gateway and refresh to verify the unavailable state. CI runs the contract tests and production build, and checks that the development proxy returns real gateway liveness from a built .NET gateway. An invalid or non-success response is never interpreted as healthy.
 
-For a hosted separate API, set public build variable `VITE_GATEWAY_ORIGIN` to the verified API HTTPS origin (not a secret or a URL path). The production API must first implement a narrowly scoped CORS policy for the verified frontend origin, or be served behind a same-origin reverse proxy. No deployment or public access claim is made here. Authentication, tenant scopes and data UI remain future gated work.
+For a hosted separate API, set public build variable `VITE_GATEWAY_ORIGIN` to the verified API HTTPS origin (not a secret or a URL path). The production API must first implement a narrowly scoped CORS policy for the verified frontend origin, or be served behind a same-origin reverse proxy. No deployment or public access claim is made here. Public demo authentication, tenant creation and data UI remain gated work.
 
 The client does not poll automatically; checks occur on initial load and explicit refresh, with an eight-second timeout. The displayed status is process liveness only, never dependency readiness.
 
 ## Local visual/declarative draft editor (CG-05b)
 
-The Policies section creates and edits bounded draft rules without storing credentials, making remote calls, or activating a policy. Visual edits immediately update JSON. JSON edits must be explicitly validated and applied or discarded before visual edits resume. The local schema mirrors the current engine's fixed selectors, allow/deny, field/mask and row-scope constraints; it is not a server API contract and cannot authorize access. Server persistence, simulation, explicit activation and authenticated workspace UI remain pending. Node tests exercise round-trip validation, malformed and oversized draft rejection. No live deployment claim.
+The Policies section creates and edits bounded draft rules without storing credentials, making remote calls, or activating a policy. Visual edits immediately update JSON. JSON edits must be explicitly validated and applied or discarded before visual edits resume. The local schema mirrors the current engine's fixed selectors, allow/deny, field/mask and row-scope constraints; it is not a server API contract and cannot authorize access. See the opt-in private operator integration below; local draft editing still does not send requests. Node tests exercise round-trip validation, malformed and oversized draft rejection. No live deployment claim.
+
+## Private operator integration (CG-05c)
+
+The local editor remains the default. The optional private operator controls require
+`VITE_ENABLE_PRIVATE_OPERATOR=true` at build time, a secure HTTPS frontend, and either
+the same HTTPS origin routed to the gateway or `VITE_GATEWAY_ORIGIN` set to the
+verified HTTPS gateway origin with narrowly scoped CORS configured independently.
+The current HTTP development proxy is intentionally not sufficient for operator
+credentials. No browser credential is accepted by this UI over HTTP. Do not use a
+public preview or a third-party shared frontend for private credentials.
+
+Use the configured fictional workspace UUID and the operator-only 64-hex-character
+bootstrap provided independently through an approved secure channel. Never put
+a bootstrap, bearer token, signing key, or database credentials in build variables,
+commands, URLs, logs, or source. The bootstrap input clears when submitted; the
+short-lived bearer is held in memory only, never browser storage/cookies.
+Explicit logout invokes the real revocation route and clears local state even if
+revocation cannot be confirmed. Tab close/reload discards local state; server
+expiry remains the upper bound, not a guarantee of immediate revocation.
+
+The operator drafts endpoint accepts only customer/read/support rules, reader or
+policy-admin roles (or null for a deny), workspace/actor-owned row scope, and
+name/email fields. The console rejects unsupported local draft selectors rather
+than silently broadening or narrowing them. It saves a new immutable version,
+simulates that exact server version, displays aggregate real review counts, and
+requires an explicit reviewed activation. Editing a draft resets its review; the
+server also fences review generation, current grants, scope, and live session.
+There is no automatic activation, retry, or rollback. Any unconfirmed activation
+must be investigated and reviewed again; this is not public signup or a production
+readiness claim. Local Node tests cover strict origin, request route/header/body
+contracts, review validation, expiry and revocation. Actual gateway HTTP/PG tests
+remain the backend security evidence; browser E2E and secure hosted integration
+are still pending.
