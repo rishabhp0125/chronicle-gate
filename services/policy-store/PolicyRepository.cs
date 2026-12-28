@@ -17,13 +17,17 @@ public sealed class PolicyRepository
     private readonly string connectionString;
     private readonly Guid workspaceId;
     private readonly Guid actorId;
-    public PolicyRepository(string connectionString, Guid trustedWorkspaceId, Guid trustedActorId)
+    private readonly string? requiredManagerPermission;
+    public PolicyRepository(string connectionString, Guid trustedWorkspaceId, Guid trustedActorId, string? requiredManagerPermission = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         if (trustedWorkspaceId == Guid.Empty || trustedActorId == Guid.Empty) throw new ArgumentException("Invalid trusted scope.");
         this.connectionString = connectionString;
         workspaceId = trustedWorkspaceId;
         actorId = trustedActorId;
+        if (requiredManagerPermission is not null && (string.IsNullOrWhiteSpace(requiredManagerPermission) || requiredManagerPermission.Length > 64))
+            throw new ArgumentException("Invalid required permission.");
+        this.requiredManagerPermission = requiredManagerPermission;
     }
 
     public async Task SaveDraftAsync(PolicyVersion version, CancellationToken ct = default)
@@ -156,6 +160,19 @@ public sealed class PolicyRepository
         command.Parameters.AddWithValue("w",workspaceId);
         command.Parameters.AddWithValue("a",actorId);
         if (await command.ExecuteScalarAsync(ct) is null) throw new UnauthorizedAccessException();
+        if (requiredManagerPermission is not null)
+        {
+            await using var grant = new NpgsqlCommand("""
+                SELECT 1 FROM chronicle_gate.identity_roles ir
+                JOIN chronicle_gate.role_permissions rp USING (workspace_id,role_id)
+                WHERE ir.workspace_id=@w AND ir.identity_id=@a AND rp.permission=@permission
+                LIMIT 1 FOR SHARE OF ir,rp
+                """,connection,tx);
+            grant.Parameters.AddWithValue("w",workspaceId);
+            grant.Parameters.AddWithValue("a",actorId);
+            grant.Parameters.AddWithValue("permission",requiredManagerPermission);
+            if (await grant.ExecuteScalarAsync(ct) is null) throw new UnauthorizedAccessException();
+        }
     }
 
     private async Task<Pointer?> LockPolicyAsync(NpgsqlConnection conn,NpgsqlTransaction tx,Guid policyId,CancellationToken ct)
