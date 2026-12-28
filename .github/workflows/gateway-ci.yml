@@ -8,6 +8,8 @@ on:
       - 'services/identity/**'
       - 'services/policy-engine/**'
       - 'services/policy-store/**'
+      - 'services/event-processor/**'
+      - 'packages/developer-sdk/**'
       - 'tests/**'
       - '.github/workflows/gateway-ci.yml'
   pull_request:
@@ -18,6 +20,8 @@ on:
       - 'services/identity/**'
       - 'services/policy-engine/**'
       - 'services/policy-store/**'
+      - 'services/event-processor/**'
+      - 'packages/developer-sdk/**'
       - 'tests/**'
       - '.github/workflows/gateway-ci.yml'
 permissions:

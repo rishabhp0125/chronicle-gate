@@ -174,16 +174,17 @@ public sealed class GatewayAuthenticator
         if (!RoleAuthorization.Allows(identity, requestedWorkspace, requiredPermission,
             grants.Select(grant => new RoleGrant(grant.WorkspaceId, grant.IdentityId, grant.Permission))))
             return null;
-        return new AuthenticatedGatewayIdentity(identity, requiredPermission);
+        return new AuthenticatedGatewayIdentity(identity, requiredPermission, credential?.CredentialId);
     }
 }
 
 // Can be issued only by trusted server code after live credential and permission verification.
 public sealed class AuthenticatedGatewayIdentity
 {
-    internal AuthenticatedGatewayIdentity(IdentityRecord identity, string permission) =>
-        (Identity, Permission) = (identity, permission);
+    internal AuthenticatedGatewayIdentity(IdentityRecord identity, string permission, Guid? machineCredentialId) =>
+        (Identity, Permission, MachineCredentialId) = (identity, permission, machineCredentialId);
 
     public IdentityRecord Identity { get; }
     public string Permission { get; }
+    internal Guid? MachineCredentialId { get; }
 }

@@ -8,6 +8,8 @@ on:
       - 'packages/shared-contracts/**'
       - 'services/policy-engine/**'
       - 'services/policy-store/**'
+      - 'services/event-processor/**'
+      - 'packages/developer-sdk/**'
       - '.github/workflows/infrastructure-ci.yml'
   pull_request:
     paths:
@@ -17,6 +19,8 @@ on:
       - 'packages/shared-contracts/**'
       - 'services/policy-engine/**'
       - 'services/policy-store/**'
+      - 'services/event-processor/**'
+      - 'packages/developer-sdk/**'
       - '.github/workflows/infrastructure-ci.yml'
 permissions:
   contents: read
