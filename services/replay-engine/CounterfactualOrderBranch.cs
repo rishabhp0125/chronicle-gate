@@ -56,13 +56,10 @@ public static class CounterfactualOrderSimulator
         if (attempt is < 2 or > SyntheticCommerce.MaxAttempts)
             throw new InvalidOperationException("Synthetic retry bound exceeded.");
         var order = history.Order;
-        var state = fakePayment == FakePaymentMode.Outage
-            ? (attempt == SyntheticCommerce.MaxAttempts ? SyntheticOrderState.Exhausted : SyntheticOrderState.Pending)
-            : (assumedStock >= order.Quantity ? SyntheticOrderState.Paid : SyntheticOrderState.SoldOut);
-        var consumed = state == SyntheticOrderState.Paid ? order.Quantity : 0;
+        var transition = SyntheticOrderSandboxTransition.Apply(attempt, order.Quantity, fakePayment, assumedStock);
         var observed = history.Snapshots.Count >= attempt ? history.AtAttempt(attempt) : null;
         return new(order.WorkspaceId, branchId, parent, order.OrderId,
-            anchorAttempt, anchorEvent, attempt, Version, fakePayment, assumedStock, assumedStock - consumed,
-            state, consumed, observed?.State, observed?.ConsumedUnits);
+            anchorAttempt, anchorEvent, attempt, Version, fakePayment, assumedStock, transition.StockAfter,
+            transition.State, transition.ConsumedUnits, observed?.State, observed?.ConsumedUnits);
     }
 }
