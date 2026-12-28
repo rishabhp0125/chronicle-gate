@@ -1,4 +1,4 @@
-# Synthetic commerce foundation (CG-09a)
+# Synthetic commerce foundation and internal scenarios (CG-09a/09b)
 
 This module is a registered, **internal synthetic fixture only**. No customer
 records, credentials, monetary amounts, payment instruments, or real external
@@ -29,7 +29,30 @@ actions are accepted. No HTTP route or public scenario controller is enabled.
   keys isolate workspaces. No broker or cache call occurs in this module.
 
 Verification: `dotnet test tests/integration/ChronicleGate.Demo.Tests/ChronicleGate.Demo.Tests.csproj -c Release`
-uses disposable PostgreSQL. The scenario controller, public/session
+uses disposable PostgreSQL. Public/session
 authorization, split network service endpoints, trace/audit integration,
 broker dispatch and replay/lineage remain separate roadmap work. Storage
 retention and workspace limits must be implemented before public activation.
+
+## Internal scenario orchestration (CG-09b)
+
+`SyntheticScenarioController` runs two fixed synthetic scenario families in the
+trusted workspace, using a new opaque, nonempty run ID. Fixture identities are
+deterministically derived from workspace, scenario, run and purpose; all event
+times are synthetic logical timestamps. Each run seeds exactly one fixture
+product with stock five; every action uses quantity two.
+
+| Family | Actual expected end conditions |
+| --- | --- |
+| Duplicate order | Paid once; exact operation replay and different-operation redelivery both no-op; stock three; one receipt and one state event. |
+| Fake payment outage | Initial Pending with stock five; explicit recovery Paid on second attempt, stock three; recovered operation replay no-op. Separate permanently failing order Exhausted after three attempts; attempted late recovery no-op; stock remains three; two and three receipts/events respectively. |
+
+Checks compare actual outcomes, stock, persisted order state/attempt counts,
+receipt counts and event IDs, correlations, causal references and logical times
+against fixed expectations. A failed check means the run is not passed. Same
+run ID for the same scenario and workspace is rejected rather than reseeding;
+interrupted runs may preserve partial fixture state and require a new run ID.
+No unbounded retry loop, external calls, or fabricated completion event. The
+other four required scenarios, public/session authorization, retention, and
+integration with trace/replay/fault/lineage modules remain unfinished.
+
