@@ -36,5 +36,37 @@ mismatched persisted state. PostgreSQL is a disposable test container.
 
 Remaining CG-11 work: persistent checkpoints/snapshot storage and verification,
 other registered reducers, integration into authorized historical views. Full,
-selective and policy-version counterfactual replay, branching and comparisons
-remain separate tasks. No production or public demo readiness is claimed.
+selective and policy-version counterfactual replay remain separate tasks. No production or public demo readiness is claimed.
+
+## Bounded persistent counterfactual retry branches (CG-12a)
+
+The internal registered simulator forks after an existing pending synthetic
+order attempt. The operator must supply explicit hypothetical inventory units
+(0–1000), not a claim about historical stock, and a fake payment mode
+(Available or Outage). The pure deterministic reducer predicts one retry,
+with at most three total attempts. A pending branch can fork a child that
+inherits its simulated remaining stock. Terminal branches cannot be extended;
+hierarchy currently has at most two simulated steps. No wall clock, live payment,
+broker, stock mutation, or outbox event is used for simulation.
+
+The PostgreSQL repository persists scoped immutable metadata in
+`replay_order_branches`, with order/anchor and same-workspace/order parent
+references. Apply `ReplayBranchMigrationContext` explicitly after tenant,
+outbox and commerce migrations. Branch creation uses a serialized per-workspace
+cap of 128 rows; duplicate matching results return the existing row and changed
+metadata using the same ID is rejected. A later change in observed history may
+cause a conflict, so read an existing branch rather than silently update it.
+Only the trusted internal server may choose branch IDs or provide workspace
+authorization. Missing or foreign orders and parents are indistinguishable.
+Updates are blocked by a database trigger; retention/deletion is not exposed.
+
+Comparisons show state change and attributable consumed-unit difference
+against an observed attempt at the same ordinal, if evidence exists.
+Unobserved comparisons remain null, never fabricated; no performance,
+security or causal certainty claim follows. Branch metadata is not an observed
+audit event. Existing actual order state, receipts, inventory and outbox remain
+unmodified. The migration and repository are not an authorization boundary by
+themselves, and public API, per-session action limits, retention cleanup,
+persistent historical snapshots, additional modes and policy-version
+counterfactuals still require implementation and verification.
+
