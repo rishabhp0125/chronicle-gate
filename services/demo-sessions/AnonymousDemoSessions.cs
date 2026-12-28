@@ -17,6 +17,7 @@ public sealed class IssuedDemoSession
 }
 
 public sealed record DemoAdmissionResult(DemoAdmission Status, IssuedDemoSession? Session);
+public sealed record DemoRetentionResult(int Removed, int RetainedWithDependencies);
 
 /// <summary>Trusted server-only isolated synthetic sessions. No role grants, authenticated operator
 /// identity, arbitrary workspace selection, external effects, or public route. Future demo endpoints
@@ -28,6 +29,7 @@ public sealed class AnonymousDemoSessions(NpgsqlDataSource source)
     public const int MaxActiveSessions = 8;
     public const int MaxCreationsPerMinute = 4;
     public const int MaxActions = 32;
+    public const int MaxCleanupPerRun = 8;
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
     private const long AdmissionLock = 0x434744454D4F0001L;
 
@@ -74,8 +76,8 @@ public sealed class AnonymousDemoSessions(NpgsqlDataSource source)
             }
             await using (var insert = new NpgsqlCommand("""
                 INSERT INTO chronicle_gate.anonymous_demo_sessions
-                    (slot,session_id,workspace_id,proof_digest,issued_at,expires_at)
-                SELECT candidate::smallint,@s,@w,@digest,@issued,@expires
+                    (slot,session_id,workspace_id,proof_digest,issued_at,expires_at,retention_managed)
+                SELECT candidate::smallint,@s,@w,@digest,@issued,@expires,true
                 FROM generate_series(1,64) AS slots(candidate)
                 WHERE NOT EXISTS (SELECT 1 FROM chronicle_gate.anonymous_demo_sessions d WHERE d.slot=candidate)
                 ORDER BY candidate LIMIT 1
@@ -93,6 +95,114 @@ public sealed class AnonymousDemoSessions(NpgsqlDataSource source)
             return new(DemoAdmission.Issued,new IssuedDemoSession(new(session,workspace,expires),Convert.ToHexString(secret)));
         }
         finally { CryptographicOperations.ZeroMemory(secret); }
+    }
+
+    // Internal maintenance only. Never accept a caller-selected workspace. Reuse capacity only
+    // after expiration and complete removal of a known service-issued, empty workspace. Existing
+    // unmarked sessions, renamed workspaces and all dependent data are retained and fail closed.
+    // An admission lock keeps slot reuse and the rolling creation limit serialized.
+    public async Task<DemoRetentionResult> CleanupExpiredEmptyWorkspacesAsync(CancellationToken ct = default)
+    {
+        await using var conn = await database.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        await using (var settings = Command(tx,"SET LOCAL lock_timeout = '2s'"))
+            await settings.ExecuteNonQueryAsync(ct);
+        // Take the same admission lock as creation; do not wait indefinitely for competing work.
+        await using (var gate = Command(tx,"SELECT pg_advisory_xact_lock(@gate)"))
+        {
+            gate.Parameters.AddWithValue("gate",AdmissionLock);
+            await gate.ExecuteNonQueryAsync(ct);
+        }
+
+        // Protect the schema check from concurrent DDL. PostgreSQL's current non-cascading,
+        // immediate foreign keys make an empty-workspace delete safe even for new child tables.
+        // Reject any schema with cascading actions, deferred/unvalidated constraints, or custom
+        // triggers/rules on these two tables; never attempt generic deletion of child records.
+        await using (var tables = Command(tx,"""
+            LOCK TABLE chronicle_gate.anonymous_demo_sessions, chronicle_gate.workspaces IN ROW EXCLUSIVE MODE
+            """))
+            await tables.ExecuteNonQueryAsync(ct);
+        await using (var unsafeSchema = Command(tx,"""
+            SELECT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_constraint
+              WHERE contype='f'
+                AND confrelid IN ('chronicle_gate.workspaces'::regclass,'chronicle_gate.anonymous_demo_sessions'::regclass)
+                AND (confdeltype NOT IN ('a','r') OR condeferrable OR NOT convalidated)
+              UNION ALL
+              SELECT 1 FROM pg_catalog.pg_trigger
+              WHERE tgrelid IN ('chronicle_gate.workspaces'::regclass,'chronicle_gate.anonymous_demo_sessions'::regclass)
+                AND NOT tgisinternal
+              UNION ALL
+              SELECT 1 FROM pg_catalog.pg_rewrite
+              WHERE ev_class IN ('chronicle_gate.workspaces'::regclass,'chronicle_gate.anonymous_demo_sessions'::regclass)
+            )
+            """))
+            if (await unsafeSchema.ExecuteScalarAsync(ct) is not false)
+                throw new InvalidOperationException("Anonymous retention requires an immediate, non-cascading schema.");
+
+        var now = await DatabaseNowAsync(tx,ct);
+        var candidates = new List<(Guid Session,Guid Workspace)>();
+        await using (var eligible = Command(tx,"""
+            SELECT d.session_id,d.workspace_id FROM chronicle_gate.anonymous_demo_sessions d
+            JOIN chronicle_gate.workspaces w ON w.workspace_id=d.workspace_id
+            WHERE d.retention_managed AND d.expires_at<=@now AND d.issued_at<=@cutoff
+              AND w.display_name='Anonymous synthetic demo'
+            ORDER BY d.expires_at,d.slot LIMIT 64 FOR UPDATE OF d SKIP LOCKED
+            """))
+        {
+            eligible.Parameters.AddWithValue("now",now);
+            // Keep admission history for the entire rolling creation window, even if revoked.
+            eligible.Parameters.AddWithValue("cutoff",now.AddMinutes(-1));
+            await using var rows = await eligible.ExecuteReaderAsync(ct);
+            while (await rows.ReadAsync(ct)) candidates.Add((rows.GetGuid(0),rows.GetGuid(1)));
+        }
+
+        int removed=0, retained=0;
+        foreach (var candidate in candidates)
+        {
+            if (removed>=MaxCleanupPerRun) break;
+            // A candidate with dependencies must not prevent maintenance of other empty ones.
+            // Roll the pair back together. Neither workspace IDs nor session proofs are reused.
+            await tx.SaveAsync("retention_candidate",ct);
+            try
+            {
+                await using (var session = Command(tx,"""
+                    DELETE FROM chronicle_gate.anonymous_demo_sessions
+                    WHERE session_id=@s AND workspace_id=@w AND retention_managed
+                      AND expires_at<=@now AND issued_at<=@cutoff
+                    """))
+                {
+                    session.Parameters.AddWithValue("s",candidate.Session);
+                    session.Parameters.AddWithValue("w",candidate.Workspace);
+                    session.Parameters.AddWithValue("now",now);
+                    session.Parameters.AddWithValue("cutoff",now.AddMinutes(-1));
+                    if (await session.ExecuteNonQueryAsync(ct)!=1)
+                        throw new InvalidOperationException("Retention candidate changed unexpectedly.");
+                }
+                await using (var workspace = Command(tx,"""
+                    DELETE FROM chronicle_gate.workspaces
+                    WHERE workspace_id=@w AND display_name='Anonymous synthetic demo'
+                    """))
+                {
+                    workspace.Parameters.AddWithValue("w",candidate.Workspace);
+                    if (await workspace.ExecuteNonQueryAsync(ct)!=1)
+                    {
+                        await tx.RollbackAsync("retention_candidate",ct);
+                        retained++;
+                    }
+                    else removed++;
+                }
+            }
+            catch (PostgresException ex) when (ex.SqlState==PostgresErrorCodes.ForeignKeyViolation)
+            {
+                await tx.RollbackAsync("retention_candidate",ct);
+                retained++;
+            }
+            await tx.ReleaseAsync("retention_candidate",ct);
+        }
+
+        await tx.CommitAsync(ct);
+        return new(removed,retained);
     }
 
     // Snapshot only (e.g. expiration display); never use a prior scope to authorize later work.
