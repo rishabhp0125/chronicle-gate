@@ -36,6 +36,21 @@ public sealed class InitialDemoSessions : Migration
         migrationBuilder.Sql("DROP TABLE chronicle_gate.anonymous_demo_sessions;");
 }
 
+// Existing rows gain no retention entitlement. Only a subsequent successful allocation marks one.
+[DbContext(typeof(DemoSessionMigrationContext))]
+[Migration("20261228000300_RetentionManagedDemoSessions")]
+public sealed class RetentionManagedDemoSessions : Migration
+{
+    protected override void Up(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+        ALTER TABLE chronicle_gate.anonymous_demo_sessions
+            ADD COLUMN retention_managed boolean NOT NULL DEFAULT false;
+        """);
+
+    protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+        ALTER TABLE chronicle_gate.anonymous_demo_sessions DROP COLUMN retention_managed;
+        """);
+}
+
 [DbContext(typeof(DemoSessionMigrationContext))]
 public sealed class DemoSessionMigrationSnapshot : ModelSnapshot
 {

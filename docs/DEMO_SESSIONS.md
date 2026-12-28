@@ -15,12 +15,13 @@ customer/payment services or modifies hosting.
   cannot authorize new actions.
 - Dedicated advisory transaction lock serializes admission across repository
   instances: eight simultaneously active sessions, four allocations in a
-  rolling minute globally, 64 permanently allocated slots in this foundation.
+  rolling minute globally, 64 allocated slots.
   The slot range and uniqueness enforce a physical row-count bound.
-- Retained expired/revoked workspace and session metadata are **not recycled**:
-  dependent synthetic state can otherwise survive and be exposed to a new
-  anonymous user. Exhaustion fails closed pending coordinated cleanup and
-  verified retention work; no public production availability claim.
+- CG-17b adds internal empty-workspace retention. Numeric slots can be recycled
+  only after complete atomic removal of a verified, service-managed, expired
+  workspace. IDs and proofs are never reused. All unmarked, renamed or nonempty
+  workspaces stay retained; exhaustion fails closed until a separate coordinated
+  synthetic lifecycle exists. No public production availability claim.
 - AuthenticateAsync is a proof/expiry snapshot only. Future work must call
   ConsumeActionAsync in the **same transaction** as the scoped synthetic
   operation, using the workspace returned from that method. It locks the row
@@ -36,9 +37,9 @@ customer/payment services or modifies hosting.
 ## Migration and verification
 
 Apply the tenant migration first, then DemoSessionMigrationContext with
-separate __CGDemoSessionMigrations history. Do not rollback/recreate in live
-environments to reset a cap: this foundation intentionally does not delete
-workspaces or their dependencies. No automatic migration on startup.
+separate __CGDemoSessionMigrations history. Apply both demo-session migrations; prior sessions remain unmarked and ineligible
+for cleanup. Do not rollback/recreate in live environments to reset a cap.
+No automatic migration on startup.
 
 Standard free CI runs the following against a disposable PostgreSQL 17 test
 container:
@@ -49,7 +50,24 @@ It exercises concurrent admission/rate/action quotas, proof isolation,
 expiration/revocation, rollbacks, digest storage, no role grants, and total
 storage cap.
 
+## Empty-workspace retention (CG-17b)
+
+Trusted internal maintenance can call CleanupExpiredEmptyWorkspacesAsync; it is
+not an HTTP route, scheduler or automatic admission side effect. It shares the
+admission lock, inspects at most 64 expired eligible leases, skips busy candidate
+rows, and removes at most eight per call. An explicit issuance provenance marker
+and expected synthetic workspace name are required. Expiration and the rolling
+minute creation window must both have elapsed. A nonempty workspace causes an
+immediate restrictive foreign-key violation; rollback to the candidate savepoint
+keeps both workspace and session. Unsafe cascading/deferred foreign keys or custom
+triggers/rules on the target tables abort cleanup. The design relies on the
+current tenant schema where workspace-owned data references the workspace
+through restrictive foreign keys. Future migrations must maintain that invariant.
+No generic child-table deletion, orphan reuse or cleanup of populated workspaces.
+The PostgreSQL suite tests retained dependencies, unrelated workspaces, provenance,
+caps, rolling rate limits, safe slot reuse, and unsafe-schema refusal.
+
 Remaining: secure anonymous HTTP boundary, per-request and failed-attempt rate
-limits, synthetic fixture lifecycle and retention coordinated across all
+limits, synthetic fixture lifecycle and retention coordinated across populated
 tenant tables, isolated UI and all six end-to-end scenarios. No hosted writes
 or paid services.
