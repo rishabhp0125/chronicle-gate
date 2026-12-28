@@ -1,0 +1,29 @@
+name: Lineage integration tests
+on:
+  push:
+    paths:
+      - 'services/lineage-engine/**'
+      - 'services/event-processor/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.Lineage.Tests/**'
+      - '.github/workflows/lineage-ci.yml'
+  pull_request:
+    paths:
+      - 'services/lineage-engine/**'
+      - 'services/event-processor/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.Lineage.Tests/**'
+      - '.github/workflows/lineage-ci.yml'
+permissions:
+  contents: read
+jobs:
+  lineage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test actual PostgreSQL lineage constraints and scoped reads
+        run: dotnet test tests/integration/ChronicleGate.Lineage.Tests/ChronicleGate.Lineage.Tests.csproj -c Release
