@@ -7,6 +7,7 @@ var profile = DeploymentProfiles.Parse(builder.Configuration["ChronicleGate:Prof
 builder.Services.AddGatewayAccessProbe(builder.Configuration);
 builder.Services.AddSyntheticCustomerAccess(builder.Configuration);
 builder.Services.AddGatewayPolicyManagement(builder.Configuration);
+builder.Services.AddGatewayLineageRead(builder.Configuration);
 var app = builder.Build();
 
 app.UseRateLimiter();
@@ -14,6 +15,7 @@ app.MapGet("/health/live", () => Results.Ok(GatewayHealth.For(profile)));
 app.MapGatewayAccessProbe();
 app.MapSyntheticCustomerAccess();
 app.MapGatewayPolicyManagement();
+app.MapGatewayLineageRead();
 app.MapGatewayDemoSessions();
 app.Run();
 
