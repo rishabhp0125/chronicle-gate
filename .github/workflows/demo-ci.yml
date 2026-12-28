@@ -1,0 +1,29 @@
+name: Synthetic commerce integration tests
+on:
+  push:
+    paths:
+      - 'demo/**'
+      - 'packages/outbox/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.Demo.Tests/**'
+      - '.github/workflows/demo-ci.yml'
+  pull_request:
+    paths:
+      - 'demo/**'
+      - 'packages/outbox/**'
+      - 'packages/persistence/**'
+      - 'tests/integration/ChronicleGate.Demo.Tests/**'
+      - '.github/workflows/demo-ci.yml'
+permissions:
+  contents: read
+jobs:
+  demo-commerce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test synthetic payment recovery, duplicate orders, stock and tenant isolation in PostgreSQL
+        run: dotnet test tests/integration/ChronicleGate.Demo.Tests/ChronicleGate.Demo.Tests.csproj -c Release
