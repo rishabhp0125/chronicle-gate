@@ -1,0 +1,29 @@
+name: Synthetic policy scenario tests
+on:
+  push:
+    paths:
+      - 'demo/policy-scenarios/**'
+      - 'services/identity/**'
+      - 'services/policy-engine/**'
+      - 'tests/unit/ChronicleGate.PolicyScenarios.Tests/**'
+      - '.github/workflows/policy-scenarios-ci.yml'
+  pull_request:
+    paths:
+      - 'demo/policy-scenarios/**'
+      - 'services/identity/**'
+      - 'services/policy-engine/**'
+      - 'tests/unit/ChronicleGate.PolicyScenarios.Tests/**'
+      - '.github/workflows/policy-scenarios-ci.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test registered synthetic credential and policy scenario outcomes
+        run: dotnet test tests/unit/ChronicleGate.PolicyScenarios.Tests/ChronicleGate.PolicyScenarios.Tests.csproj -c Release
