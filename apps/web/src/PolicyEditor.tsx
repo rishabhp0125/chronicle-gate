@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { OperatorControls } from './OperatorControls.tsx';
 import { type DraftRule, type PolicyDraft, type RuleEffect, type RowScope, MAX_RULES, MAX_DRAFT_CHARS, formatDraft, parseDraft, validateDraft, newRule } from './policyDraft.ts';
 
 function validation(draft: PolicyDraft): string | null {
@@ -6,6 +7,12 @@ function validation(draft: PolicyDraft): string | null {
   catch (e) { return e instanceof Error ? e.message : 'Invalid draft.'; }
 }
 const list = (text: string) => text === '' ? [] : text.split(',').map(x => x.trim());
+
+function serverReadyRule(effect: RuleEffect, ruleId: string): DraftRule {
+  const rule=newRule(effect,ruleId);
+  return import.meta.env.VITE_ENABLE_PRIVATE_OPERATOR==='true'
+    ? {...rule,requiredRole:effect==='allow'?'reader':null,requiredPurpose:'support'} : rule;
+}
 
 export function PolicyEditor() {
   const [draft, setDraft] = useState<PolicyDraft>({rules:[]});
@@ -18,7 +25,7 @@ export function PolicyEditor() {
   const add = (effect: RuleEffect) => {
     if (draft.rules.length >= MAX_RULES) return;
     if (!globalThis.crypto?.randomUUID) { setError('Secure browser context is required to create a rule ID.'); return; }
-    update({rules:[...draft.rules,newRule(effect,globalThis.crypto.randomUUID())]});
+    update({rules:[...draft.rules,serverReadyRule(effect,globalThis.crypto.randomUUID())]});
   };
   const apply = () => {
     try { update(parseDraft(json)); } catch (e) { setError(e instanceof Error ? e.message : 'Invalid JSON.'); }
@@ -26,7 +33,7 @@ export function PolicyEditor() {
   const invalid = validation(draft);
   return <section className="card policy-card" id="policies" aria-labelledby="policy-heading">
     <div className="card-heading"><div><h2 id="policy-heading">Policy draft editor</h2>
-      <p className="policy-help">Edit rules locally. Nothing is saved or activated on the server.</p></div></div>
+      <p className="policy-help">Edit rules locally. Private operator actions, if enabled, require explicit save, simulation and activation.</p></div></div>
     <div className="policy-layout">
       <div className="policy-visual">
         <div className="policy-actions"><button type="button" disabled={dirty||draft.rules.length>=MAX_RULES} onClick={()=>add('allow')}>Add allow</button>
@@ -58,5 +65,6 @@ export function PolicyEditor() {
         {!invalid&&!dirty&&!error&&<p className="policy-help" role="status">Draft structure valid. Server review is still required.</p>}
       </div>
     </div>
+    <OperatorControls draft={draft} dirty={dirty}/>
   </section>;
 }
