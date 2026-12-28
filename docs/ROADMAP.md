@@ -74,3 +74,31 @@ The original Day 1–15 sequence remains an aggressive stretch plan, including t
 - Live release means real public frontend **and** API, isolated synthetic data, six real demo scenarios, validated policy/trace/lineage/replay/fault flows, and actual fresh-session tests (not static placeholders). Keep acceptance requirements in [ACCEPTANCE.md](ACCEPTANCE.md) unchanged. Deploy only within owner-authorized verified-free access and scope; if credentials/consent/billing controls are unavailable, stop and report the exact blocker.
 - Optional extensions remain conditional on core quality and confirmed free resources, as originally specified (optional LLM, deep nested branches, advanced lineage, Kubernetes/Terraform execution). Implement them in remaining capacity if possible, never at the cost of required behavior, test integrity, privacy/safety, or $0.
 - End every run with actual PRs/commits, test results, blockers, next task and forecast versus Jan 13 internal target and Jan 22 final target. Escalate material schedule risk that day, not on release day. If a required item is unshipped, mark it explicitly and request approval for any scope changes; no claim of complete/live without evidence. Expenditure $0 remains hard even if deployment is blocked.
+
+## Owner-approved active 2.0 sequencing (Dec 28, 2026)
+
+This section supersedes the dates in the previous 21+9-day table for ChronicleGate only; all CG-01–20 obligations and acceptance checks remain. Reconcile against actual merged code and CI; never mark incomplete work done. This is not a restart. Dates are forecast milestones in Eastern.
+
+| Window | Required outcome |
+|---|---|
+| Dec 29–Jan 5 | CG2-00 documentation transition; remaining original foundations; Jan 3 core candidate and Jan 5 public core preview stretch (only if free access and core acceptance verified). |
+| Jan 6–13 | Key engine integration: impact metrics, consequence graph, invariant verification, core integration. |
+| Jan 14–22 | Constrained optimizer, incident regression, privacy, complete six-engine synthetic flagship beta; Jan 22 functional 2.0 beta. |
+| Jan 23–Feb 5 | Complete advanced modes, privacy/security/reliability, test/evidence, measured live release target Feb 5. |
+| Feb 6–19 | Conditional contingency for incomplete acceptance and advanced depth, not automatic scope expansion; stop meaningful development early only if all required acceptance passes and public demo observed. |
+
+| ID | Deliverable and dependencies | Evidence |
+|---|---|---|
+| CG2-00 | Adopt spec, architecture, gates and workflow via docs-only PR before expanded code | Actual docs checks, merged main |
+| CG-21 | Counterfactual batch impact; extend existing replay/branching | deterministic comparisons, bounded jobs, no external effects |
+| CG-22 | Consequence graph; extend tracing/lineage | evidence-backed nodes/edges, scope and uncertainty |
+| CG-23 | Invariants and counterexamples; shared rules | assertions, temporal/property/solver checks, bounded evidence |
+| CG-24 | Policy optimizer on CG-21/23 | valid candidate, hard gate, ranked alternatives, manual activation |
+| CG-25 | Incident regression on replay/incident/invariants | minimized reproduction, sanitized test export, vulnerable fail/fixed pass |
+| CG-26 | Capture controls and safe reconstruction throughout all engines | prohibited values absent, fidelity and isolation |
+| CG-27 | Console and API integration, original + S07–14 scenarios | real API navigation, full flagship |
+| CG-28 | SDK/adapters, deterministic assistant and optional no-cost model | contracts, grounded evidence, untrusted input safety |
+| CG-29 | Verified no-cost public deployment, performance and reliability | observed demo, quotas, actual test and measurement evidence |
+| CG-30 | Final security, documentation and release acceptance | original + 2.0 criteria, limitations and reproducible release |
+
+Use eight ChronicleGate sessions/day, independent from EchoGraph's four; avoid overlapping writes and duplicate work. Continue original $0 hosting checkpoint, record actual access/quota/billing/credential evidence and stop deployment if unverified. No paid resources. Feb 19 contingency is not a guarantee of completion.

@@ -27,3 +27,17 @@
 - [ ] Final limitations, authorship, unresolved work and genuine commit history documented.
 
 No certification/prod-grade guarantee. If a required feature cannot ship in time, release must describe it as deferred, never mark checkbox complete without evidence.
+
+## 2.0 additive release acceptance (CG2-00)
+
+Retain all original gates. Track pass/fail/pending/justified N/A with actual test and deployment links, never claim a forecast is observed. Beta must exercise six real slices and integrated flagship; full release requires original scope and all applicable criteria below.
+
+- A01–04 observed fresh-session public frontend/backend smoke, auth and tenant controls, tracing/lineage, state/branch reconstruction.
+- A05 impact: measured deterministic supported batch comparison, bounded and zero external effects.
+- A06 optimizer: valid ranked candidate, unsafe candidate rejected, required rare workflow preserved, manual approved activation, uncertainty/infeasibility.
+- A07 consequence: known synthetic blast radius and edge evidence, inferred vs observed distinction, unauthorized graph denied.
+- A08 regression: verified incident reproduction, sanitized executable/portable fixture, vulnerable fail/fixed pass/reintroduced fail.
+- A09 invariants: custom rule, known violation and corrected case, reproducible counterexample, hard optimizer gate, disclosed bounds.
+- A10 privacy: seeded prohibited values absent in permissible logs/persistence/exports, preserved required relations, fidelity limits, isolated replay.
+- A11–13 isolated expiring anonymous demo; original + S07–14 expected outcomes; full flagship with all six engines.
+- A14–19 CI unit/contract/integration/security/property/E2E/load/scan evidence; actual latency/throughput/fidelity/resource measurement with environment and counts; reproducible local; API/architecture/self-host docs; verified $0 provider state; disclose limitations/deferred work. No unsupported claims of universal formal verification or production readiness.

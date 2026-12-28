@@ -17,3 +17,7 @@ The live portfolio deployment is required and must cost the owner nothing. No li
 ## Authorship and contribution
 
 Project direction and specification were provided and approved by Rishabh Prasad, with AI-assisted research and engineering planning. Implementation is intended to use AI development agents under owner direction, with a transparent review and test history. The repository will not represent unperformed work as human-authored or claim benchmarks/features before verification.
+
+## ChronicleGate 2.0 — development direction
+
+ChronicleGate is expanding from governance, tracing and replay into security simulation, verification and governance for AI agents and distributed applications. The six approved additions are counterfactual impact analysis, policy optimization, consequence graph, incident-to-regression testing, business invariant verification and privacy-preserving replay. See [product specification](docs/PRODUCT_SPEC.md), [active roadmap](docs/ROADMAP.md), [architecture](docs/ARCHITECTURE.md) and [acceptance](docs/ACCEPTANCE.md). These are planned requirements, not a claim all six are already implemented or deployed. $0 combined hosting; January 22 beta and February 5 measured release target, February 19 contingency.

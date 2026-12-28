@@ -38,3 +38,9 @@ Public demo uses per-session isolation with bounded requests, replay sizes, conc
 - docs / .github/workflows
 
 Setup intentionally created no feature source; implementation starts after the verified unlock.
+
+## 2.0 extension (approved Dec 28)
+
+Reuse current C#/ASP.NET Core, EF/Postgres, React/TS, distributed local and consolidated free-host profiles. Extend existing schemas via reviewed migrations, version contracts and avoid parallel incompatible edits. Logical additions: CounterfactualExperiment, ImpactAssessment, ConsequenceEdge, OptimizationRun, PolicyCandidate, BusinessInvariant, VerificationResult, Counterexample, RegressionTest, TestFixture, CapturePolicy, ReplayManifest, EvidenceReference. Map to existing models rather than duplicate.
+
+Engine contracts: scoped sanitized capture → events/snapshots → isolated registered replay adapters → impact and consequence graph → bounded invariant verification → optimizer (hard gate before score) → manual policy lifecycle; incident regression consumes replay and invariants to generate portable fixtures. Proposed scoped APIs /api/experiments, /consequences, /optimizations, /invariants, /verifications, /regression-tests, /capture-policies. Evidence includes trace/event ID, policy version, replay seed/snapshot, privacy/fidelity and bounds. Deterministic and inferred results separate. Use graph queries/React Flow or equivalent, Z3 and FsCheck where appropriate, bounded solver budgets and explicit unsupported results. Never real external operations or secret capture. Tenant authorization across data, jobs, reports and exports. Optional AI only independently verified $0/local, deterministic findings always usable. Render free web service plus Supabase Free subject to verified account limits; no paid fallback. Local Docker Compose remains full profile.
