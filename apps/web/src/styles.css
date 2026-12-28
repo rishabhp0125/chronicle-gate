@@ -83,3 +83,19 @@ code { background: #e6ebf4; border-radius: 5px; color: #284575; padding: 4px 8px
   code { background: #263c59; color: #cadbfa; }
   .state { background: #2b405d; color: #d3e1f5; }
 }
+.policy-card { margin-top: 26px; scroll-margin-top: 18px; }
+.policy-help { color: var(--muted); margin-top: 8px; font-size: 13px; }
+.policy-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:20px; padding:24px; }
+.policy-actions { display:flex; gap:8px; flex-wrap:wrap; margin: 0 0 12px; }
+.policy-rules { border:0; margin:0; padding:0; min-width:0; }
+.policy-rule { padding:14px; border:1px solid var(--border); border-radius:8px; margin-bottom:12px; }
+.policy-rule-title { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px; }
+.policy-rule-title button { padding:5px 10px; font-size:12px; }
+.policy-inputs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.policy-layout label { display:block; font-size:13px; font-weight:650; }
+.policy-layout input,.policy-layout select,.policy-layout textarea { border:1px solid var(--border); border-radius:6px; padding:8px; width:100%; background:var(--surface); color:inherit; font:inherit; margin-top:5px; }
+.policy-layout textarea { min-height:310px; resize:vertical; font-family:ui-monospace,monospace; margin-bottom:10px; }
+.policy-layout input:focus-visible,.policy-layout select:focus-visible,.policy-layout textarea:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.policy-validation { color:var(--error); background:var(--error-bg); padding:10px; border-radius:6px; margin-top:8px; }
+@media(max-width:900px) { .policy-layout { grid-template-columns:1fr; } }
+@media(max-width:450px) { .policy-inputs { grid-template-columns:1fr; } .policy-layout { padding:15px; } }
