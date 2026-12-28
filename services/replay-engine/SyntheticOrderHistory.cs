@@ -15,14 +15,16 @@ public sealed record OrderReplaySnapshot(int Attempt, SyntheticOrderState State,
 
 public sealed class OrderReplayHistory
 {
-    internal OrderReplayHistory(ReplayOrderIdentity order, OrderReplaySnapshot[] snapshots)
+    internal OrderReplayHistory(ReplayOrderIdentity order, OrderReplaySnapshot[] snapshots, RecordedAttempt[] attempts)
     {
         Order = order;
         Snapshots = Array.AsReadOnly(snapshots);
+        Attempts = Array.AsReadOnly(attempts);
     }
 
     public ReplayOrderIdentity Order { get; }
     public IReadOnlyList<OrderReplaySnapshot> Snapshots { get; }
+    public IReadOnlyList<RecordedAttempt> Attempts { get; }
     public OrderReplaySnapshot Latest => Snapshots[^1];
 
     public OrderReplaySnapshot AtAttempt(int attempt)
@@ -53,6 +55,7 @@ public static class SyntheticOrderReducer
             throw new InvalidOperationException("Missing or oversized registered attempt history.");
 
         var snapshots = new OrderReplaySnapshot[attempts.Count];
+        var validatedAttempts = new RecordedAttempt[attempts.Count];
         var seen = new HashSet<Guid>();
         var prior = SyntheticOrderState.Pending;
         var consumed = 0;
@@ -78,7 +81,8 @@ public static class SyntheticOrderReducer
             if (step.Outcome == SyntheticOrderState.Paid) consumed = checked(consumed + order.Quantity);
             prior = step.Outcome;
             snapshots[index] = new(ordinal, prior, consumed, evidence);
+            validatedAttempts[index] = step;
         }
-        return new(order, snapshots);
+        return new(order, snapshots, validatedAttempts);
     }
 }

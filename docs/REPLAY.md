@@ -67,6 +67,41 @@ security or causal certainty claim follows. Branch metadata is not an observed
 audit event. Existing actual order state, receipts, inventory and outbox remain
 unmodified. The migration and repository are not an authorization boundary by
 themselves, and public API, per-session action limits, retention cleanup,
-persistent historical snapshots, additional modes and policy-version
+persistent historical snapshots, mode integration and policy-version
 counterfactuals still require implementation and verification.
 
+
+## Bounded full and selective sandbox replay (CG-12b)
+
+The internal `RegisteredOrderReplay` reader now runs the validated synthetic
+order receipts against the shared fake-payment transition used by the
+counterfactual simulator. Full mode starts before attempt one and re-executes
+all one-to-three recorded payment modes. Selective mode starts **after** an
+observed pending attempt and re-executes a non-empty contiguous window up to
+a specified observed ordinal. An invalid or nonexistent cut is rejected;
+arbitrary omission/reordering of events and execution beyond the recorded
+window are not supported. The immutable history retains the validated receipt
+mode rather than accepting simulated commands from a request.
+
+Both modes require explicit hypothetical inventory (0–1000) at the selected
+start. No historic shared-stock quantity is inferred from receipts. Payment
+modes come from the corresponding recorded attempts, and only the sandbox's
+local stock integer changes. The fake transition is deterministic and makes no
+wall-clock or random calls: recorded times and event IDs identify the comparison
+evidence, not simulated chronology, latency or newly emitted audit records.
+There is no real stock reservation, payment, broker, outbox, database write,
+or persistent branch generated. Missing/foreign orders are indistinguishable
+through the authorized workspace reader. The internal caller still must enforce
+session/action authorization, bounded requests and evidence visibility.
+
+Each re-executed step reports observed and simulated state plus attributable
+consumed-unit difference. The comparison is limited to the same recorded
+ordinal; it does not infer causal truth, policy/identity/security diffs,
+cross-order state, network behavior or measured performance. Counterfactual
+mode remains available via explicit fake payment substitutions and persistent
+branches (above). General registered reducers, policy-version re-execution,
+persistent snapshots, expanded comparisons, authorized API/UI and integrated
+fault execution remain pending. The existing replay CI runs additional pure
+range/determinism/stock tests and real PostgreSQL same-ID isolation tests that
+verify actual inventory, audit-adjacent outbox rows and payment receipts are
+unchanged.
