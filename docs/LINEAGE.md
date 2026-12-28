@@ -25,3 +25,14 @@ Reverse in opposite order in disposable environments only. The CI integration te
 metadata on a disposable PostgreSQL container, not the hosted database. No resources are provisioned.
 Remaining CG-08 work includes integration with instrumented execution, authorized API/UI, and
 verified end-to-end field provenance. This module alone does not complete CG-08 acceptance.
+
+## Observed synthetic projection (CG-08b)
+
+Opt in using `ChronicleGate:Demo:EnableCustomerLineage=true` after applying tenant, policy,
+audit and lineage migrations. Default off; an invalid flag disables the synthetic customer route.
+An allowed fixed synthetic projection registers an opaque root and a per-emitted-field transformation
+linked to the source metadata and same observed access audit event. Neither values nor client-supplied
+identifiers are stored. No edge is recorded for denied projections. The audit and lineage writes share
+one transaction: a failure returns 503 without a projection or root header. Successful instrumented
+reads return `cg-lineage-root-id`; this is a reference, not authorization or a public graph API.
+This describes policy output generation, not proof of network delivery or external causation.

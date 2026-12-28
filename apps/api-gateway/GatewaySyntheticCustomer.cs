@@ -15,12 +15,13 @@ public sealed class GatewaySyntheticCustomer
     private const string Resource = "customer";
     private const string Purpose = "support";
     private readonly string? connectionString;
+    private readonly bool captureLineage;
     private readonly Guid workspaceId, policyId, ownerId, resourceId;
     public bool Enabled => connectionString is not null;
 
-    private GatewaySyntheticCustomer(string? connectionString, Guid workspaceId, Guid policyId, Guid ownerId, Guid resourceId) =>
-        (this.connectionString, this.workspaceId, this.policyId, this.ownerId, this.resourceId) =
-            (connectionString, workspaceId, policyId, ownerId, resourceId);
+    private GatewaySyntheticCustomer(string? connectionString, Guid workspaceId, Guid policyId, Guid ownerId, Guid resourceId, bool captureLineage = false) =>
+        (this.connectionString, this.workspaceId, this.policyId, this.ownerId, this.resourceId, this.captureLineage) =
+            (connectionString, workspaceId, policyId, ownerId, resourceId, captureLineage);
 
     public static GatewaySyntheticCustomer FromConfiguration(IConfiguration config)
     {
@@ -34,13 +35,17 @@ public sealed class GatewaySyntheticCustomer
             !Guid.TryParse(config["ChronicleGate:Demo:CustomerResourceId"], out var resource) || resource == Guid.Empty)
             return new(null, default, default, default, default);
 
+        var lineageSetting = config["ChronicleGate:Demo:EnableCustomerLineage"];
+        if (lineageSetting is not null && !bool.TryParse(lineageSetting, out _))
+            return new(null, default, default, default, default);
+        var lineageEnabled = bool.TryParse(lineageSetting, out var capture) && capture;
         try
         {
             var settings = new NpgsqlConnectionStringBuilder(connection)
             {
                 Timeout = 5, CommandTimeout = 5, MaxPoolSize = 10, IncludeErrorDetail = false
             };
-            return new(settings.ConnectionString, workspace, policy, owner, resource);
+            return new(settings.ConnectionString, workspace, policy, owner, resource, lineageEnabled);
         }
         catch (ArgumentException) { return new(null, default, default, default, default); }
     }
@@ -157,8 +162,11 @@ public sealed class GatewaySyntheticCustomer
             trace.TraceId.ToHexString(), trace.SpanId.ToHexString(), now);
         if (!await new AuditJournal(workspaceId).AppendAsync(tx, evt, ct))
             throw new InvalidOperationException("Audit event was not appended.");
+        Guid? lineageRoot = captureLineage && decision.Allowed
+            ? await GatewayProjectionLineage.RecordAsync(tx, workspaceId, resourceId, evt.EventId, decision, ct)
+            : null;
         await tx.CommitAsync(ct);
-        return new(decision, trace.CorrelationId);
+        return new(decision, trace.CorrelationId, lineageRoot);
 
         NpgsqlCommand Command(string sql)
         {
@@ -170,7 +178,7 @@ public sealed class GatewaySyntheticCustomer
     }
 }
 
-public sealed record AuditedCustomerDecision(PolicyDecision Decision, Guid CorrelationId);
+public sealed record AuditedCustomerDecision(PolicyDecision Decision, Guid CorrelationId, Guid? LineageRoot = null);
 
 public static class GatewaySyntheticCustomerEndpoints
 {
@@ -206,6 +214,8 @@ public static class GatewaySyntheticCustomerEndpoints
                     // Never serialize the unfiltered row. Missing policy, deny and empty projections
                     // fail closed; a successful response exposes only its version and filtered fields.
                     context.Response.Headers[TraceEnvelope.CorrelationHeader] = audited.CorrelationId.ToString("D");
+                    if (audited.LineageRoot is Guid root)
+                        context.Response.Headers["cg-lineage-root-id"] = root.ToString("D");
                     return Results.Ok(new { policyVersionId = audited.Decision.PolicyVersionId, fields = audited.Decision.Fields });
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }

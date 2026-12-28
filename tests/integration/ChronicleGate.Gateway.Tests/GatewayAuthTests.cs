@@ -156,6 +156,8 @@ public sealed class GatewayAuthTests
         await policyMigrations.Database.MigrateAsync();
         await using var auditMigrations = new AuditMigrationContext(AuditMigrationContext.CreateOptions(cs));
         await auditMigrations.Database.MigrateAsync();
+        await using var lineageMigrations = new ChronicleGate.Lineage.LineageMigrationContext(ChronicleGate.Lineage.LineageMigrationContext.CreateOptions(cs));
+        await lineageMigrations.Database.MigrateAsync();
 
         var a = Guid.NewGuid();
         var b = Guid.NewGuid();
@@ -206,6 +208,7 @@ public sealed class GatewayAuthTests
             ["ChronicleGate:Auth:JwtAudience"] = "chronicle-gateway",
             ["ChronicleGate:Auth:JwtKeyBase64"] = Convert.ToBase64String(key),
             ["ChronicleGate:Demo:EnableSyntheticCustomer"] = "true",
+            ["ChronicleGate:Demo:EnableCustomerLineage"] = "true",
             ["ChronicleGate:Demo:EnablePolicyManagement"] = "true",
             ["ChronicleGate:Demo:WorkspaceId"] = a.ToString("D"),
             ["ChronicleGate:Demo:CustomerPolicyId"] = policyId.ToString("D"),
@@ -219,7 +222,7 @@ public sealed class GatewayAuthTests
         var injectedCorrelation = Guid.NewGuid();
         var injectedCausation = Guid.NewGuid();
         const string injectedTrace = "11111111111111111111111111111111";
-        async Task<(HttpStatusCode Status, string Body, Guid? Correlation)> Get(Guid workspace, string? auth, bool spoofPurpose = false)
+        async Task<(HttpStatusCode Status, string Body, Guid? Correlation, Guid? Root)> Get(Guid workspace, string? auth, bool spoofPurpose = false)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get,
                 $"/api/workspaces/{workspace:D}/demo/customer" + (spoofPurpose ? "?purpose=admin" : ""));
@@ -242,7 +245,11 @@ public sealed class GatewayAuthTests
                 Assert.NotEqual(injectedCorrelation, correlation.Value);
             }
             else Assert.Null(correlation);
-            return (response.StatusCode, body, correlation);
+            Guid? root = response.Headers.TryGetValues("cg-lineage-root-id", out var rootValues)
+                ? Guid.Parse(rootValues.Single()) : null;
+            if (response.StatusCode == HttpStatusCode.OK) Assert.NotNull(root);
+            else Assert.Null(root);
+            return (response.StatusCode, body, correlation, root);
         }
 
         await AssertDenied(a, human); // No version, default deny.
@@ -281,6 +288,29 @@ public sealed class GatewayAuthTests
         Assert.Equal(PolicyEvaluator.Mask, fields.GetProperty("email").GetString());
         Assert.DoesNotContain("SYNTHETIC-ONLY", allowed.Body);
         Assert.DoesNotContain("synthetic@example.invalid", allowed.Body);
+        await using (var lineageTx = await db.BeginTransactionAsync())
+        {
+            var graph = new ChronicleGate.Lineage.LineageGraph(a);
+            var neighborhood = await graph.ReadNeighborhoodAsync(lineageTx, allowed.Root!.Value);
+            Assert.NotNull(neighborhood);
+            Assert.Equal(ChronicleGate.Lineage.LineageNodeKind.DerivedOutput, neighborhood.Root.Kind);
+            Assert.Equal(2, neighborhood.Neighbors.Count);
+            var evidence = neighborhood.Neighbors.Select(x => x.Edge.EvidenceEventId).Distinct().Single();
+            Assert.NotNull(evidence);
+            foreach (var link in neighborhood.Neighbors)
+            {
+                Assert.Equal(ChronicleGate.Lineage.LineageConfidence.Observed, link.Edge.Confidence);
+                Assert.Equal(ChronicleGate.Lineage.LineageRelation.Derives, link.Edge.Relation);
+                Assert.Equal(ChronicleGate.Lineage.LineageNodeKind.Transformation, link.Source.Kind);
+                var transform = await graph.ReadNeighborhoodAsync(lineageTx, link.Source.NodeId);
+                Assert.NotNull(transform);
+                var input = Assert.Single(transform.Neighbors.Where(x => x.Edge.Relation == ChronicleGate.Lineage.LineageRelation.Reads));
+                Assert.Equal(ChronicleGate.Lineage.LineageNodeKind.Field, input.Source.Kind);
+                Assert.Equal(evidence, input.Edge.EvidenceEventId);
+            }
+            Assert.Null(await new ChronicleGate.Lineage.LineageGraph(b).ReadNeighborhoodAsync(lineageTx, allowed.Root.Value));
+            await lineageTx.CommitAsync();
+        }
         await AssertDenied(a, Machine(machine)); // The agent does not own this row.
 
         var scopedAllow = new PolicyVersion(a, policyId, Guid.NewGuid(), [
@@ -306,6 +336,18 @@ public sealed class GatewayAuthTests
         await Sql("ALTER TABLE chronicle_gate.audit_records RENAME TO audit_records_unavailable");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await Get(a, human)).Status);
         await Sql("ALTER TABLE chronicle_gate.audit_records_unavailable RENAME TO audit_records");
+        // Lineage failure also rolls back the otherwise allowed audit decision.
+        await Sql("ALTER TABLE chronicle_gate.lineage_edges RENAME TO lineage_edges_unavailable");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await Get(a, human)).Status);
+        await Sql("ALTER TABLE chronicle_gate.lineage_edges_unavailable RENAME TO lineage_edges");
+        await using (var counts = new NpgsqlCommand("""
+            SELECT count(*) FROM chronicle_gate.lineage_edges e
+            JOIN chronicle_gate.audit_records a ON a.workspace_id=e.workspace_id AND a.event_id=e.evidence_event_id
+            WHERE a.outcome=1
+            """, db))
+        {
+            Assert.Equal(12L, (long)(await counts.ExecuteScalarAsync())!);
+        }
 
         // Every actual post-authentication decision is journaled; pre-auth/mismatched-tenant
         // denials cannot create foreign records or smuggle client-supplied identifiers.

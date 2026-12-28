@@ -6,6 +6,7 @@ COPY packages/persistence/ChronicleGate.Persistence.csproj packages/persistence/
 COPY services/identity/ChronicleGate.Identity.csproj services/identity/
 COPY services/policy-engine/ChronicleGate.Policy.csproj services/policy-engine/
 COPY services/policy-store/ChronicleGate.PolicyStore.csproj services/policy-store/
+COPY services/lineage-engine/ChronicleGate.Lineage.csproj services/lineage-engine/
 COPY services/event-processor/ChronicleGate.EventProcessor.csproj services/event-processor/
 COPY packages/developer-sdk/ChronicleGate.DeveloperSdk.csproj packages/developer-sdk/
 COPY apps/api-gateway/ChronicleGate.Gateway.csproj apps/api-gateway/
@@ -15,6 +16,7 @@ COPY packages/persistence/ packages/persistence/
 COPY services/identity/ services/identity/
 COPY services/policy-engine/ services/policy-engine/
 COPY services/policy-store/ services/policy-store/
+COPY services/lineage-engine/ services/lineage-engine/
 COPY services/event-processor/ services/event-processor/
 COPY packages/developer-sdk/ packages/developer-sdk/
 COPY apps/api-gateway/ apps/api-gateway/

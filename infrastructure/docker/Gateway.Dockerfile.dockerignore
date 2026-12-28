@@ -32,6 +32,10 @@
 !services/policy-store/**/*.cs
 !services/policy-store/*.cs
 !services/policy-store/*.csproj
+!services/lineage-engine/
+!services/lineage-engine/**/*.cs
+!services/lineage-engine/*.cs
+!services/lineage-engine/*.csproj
 !services/event-processor/
 !services/event-processor/**/
 !services/event-processor/**/*.cs
