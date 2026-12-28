@@ -561,7 +561,7 @@ public sealed class GatewayAuthTests
         Assert.Equal(HttpStatusCode.NoContent, (await Request("access-check",activeBearer,get:true)).Status);
         // Turning the module off cannot make a still-active minted token valid as a legacy JWT.
         config["ChronicleGate:Demo:EnableHumanSessions"] = "false";
-        var disabled = GatewayAuthenticator.FromConfiguration(config);
+        var disabled = GatewayAuthenticator.FromConfiguration(new ConfigurationBuilder().AddInMemoryCollection(config).Build());
         Assert.Null(await disabled.AuthenticateAsync(a,activeBearer,GatewayAuthenticator.Permission,Now,ct));
         await Sql("UPDATE chronicle_gate.identities SET is_active=false WHERE workspace_id=@a AND identity_id=@actor");
         Assert.Equal(HttpStatusCode.Forbidden, (await Request(sessionPath,proof)).Status);
@@ -569,7 +569,7 @@ public sealed class GatewayAuthTests
         // Partial opt-in must fail closed, not restore legacy access.
         config["ChronicleGate:Demo:EnableHumanSessions"] = "true";
         config["ChronicleGate:Demo:BootstrapSha256Hex"] = null;
-        Assert.False(GatewayAuthenticator.FromConfiguration(config).Enabled);
+        Assert.False(GatewayAuthenticator.FromConfiguration(new ConfigurationBuilder().AddInMemoryCollection(config).Build()).Enabled);
     }
 
     [Fact]
