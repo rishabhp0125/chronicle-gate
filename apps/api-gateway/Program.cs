@@ -6,10 +6,12 @@ var builder = WebApplication.CreateBuilder(args);
 var profile = DeploymentProfiles.Parse(builder.Configuration["ChronicleGate:Profile"]);
 builder.Services.AddGatewayAccessProbe(builder.Configuration);
 builder.Services.AddSyntheticCustomerAccess(builder.Configuration);
+builder.Services.AddGatewayPolicyManagement(builder.Configuration);
 var app = builder.Build();
 
 app.UseRateLimiter();
 app.MapGet("/health/live", () => Results.Ok(GatewayHealth.For(profile)));
 app.MapGatewayAccessProbe();
 app.MapSyntheticCustomerAccess();
+app.MapGatewayPolicyManagement();
 app.Run();

@@ -206,6 +206,7 @@ public sealed class GatewayAuthTests
             ["ChronicleGate:Auth:JwtAudience"] = "chronicle-gateway",
             ["ChronicleGate:Auth:JwtKeyBase64"] = Convert.ToBase64String(key),
             ["ChronicleGate:Demo:EnableSyntheticCustomer"] = "true",
+            ["ChronicleGate:Demo:EnablePolicyManagement"] = "true",
             ["ChronicleGate:Demo:WorkspaceId"] = a.ToString("D"),
             ["ChronicleGate:Demo:CustomerPolicyId"] = policyId.ToString("D"),
             ["ChronicleGate:Demo:CustomerOwnerId"] = owner.ToString("D"),
@@ -356,6 +357,69 @@ public sealed class GatewayAuthTests
         }
         await Sql("DELETE FROM chronicle_gate.role_permissions WHERE workspace_id=@a AND role_id=@reader AND permission='demo:customer:read'");
         await AssertDenied(a, human);
+
+        // Registered management route: exact grant AND a live human policy-admin assignment.
+        async Task<(HttpStatusCode Status, string Body)> Post(string action, string payload, string? auth = null, Guid? workspace = null)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post,
+                $"/api/workspaces/{workspace ?? a:D}/demo/policy/{action}");
+            if (auth is not null) request.Headers.TryAddWithoutValidation("Authorization", auth);
+            request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+            using var response = await client.SendAsync(request);
+            Assert.True(response.Headers.CacheControl?.NoStore == true);
+            return (response.StatusCode, await response.Content.ReadAsStringAsync());
+        }
+        const string draft = """
+            {"rules":[{"effect":"allow","role":"reader","scope":"workspace","fields":["name","email"],"maskedFields":["email"]}]}
+            """;
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Post("drafts", draft)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post("drafts", draft, human)).Status);
+        await Sql("INSERT INTO chronicle_gate.role_permissions VALUES (@a,@admin,'demo:policy:manage'),(@a,@reader,'demo:policy:manage')");
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post("drafts", draft, "Bearer " + Jwt(b, owner, key, Now), b)).Status);
+        await Sql("INSERT INTO chronicle_gate.identity_roles VALUES (@a,@agent,@admin)");
+        var managementMachine = ScopedCredential.Issue(machineIdentity, [GatewayPolicyManagement.Permission], Now, TimeSpan.FromHours(1));
+        Assert.True(await credentials.StoreAsync(managementMachine.Credential));
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post("drafts", draft, Machine(managementMachine))).Status);
+        await Sql("DELETE FROM chronicle_gate.identity_roles WHERE workspace_id=@a AND identity_id=@owner AND role_id=@admin");
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post("drafts", draft, human)).Status);
+        await Sql("INSERT INTO chronicle_gate.identity_roles VALUES (@a,@owner,@admin)");
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post("drafts", """{"rules":[],"workspaceId":"forged"}""", human)).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post("drafts", draft.Replace("reader", "unknown-role"), human)).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post("drafts", draft.Replace("name", "internal-note"), human)).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post("drafts", """{"rules":[],"rules":[]}""", human)).Status);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await Post("drafts", new string(' ', 32769), human)).Status);
+        var created = await Post("drafts", draft, human);
+        Assert.Equal(HttpStatusCode.Created, created.Status);
+        using var createdJson = JsonDocument.Parse(created.Body);
+        var candidate = createdJson.RootElement.GetProperty("versionId").GetGuid();
+        Assert.Equal(ownerOnly.VersionId, (await repository.GetActiveAsync(policyId))!.VersionId);
+        var simulate = JsonSerializer.Serialize(new { versionId = candidate });
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post("simulate", """{"versionId":"00000000-0000-0000-0000-000000000001","cases":[]}""", human)).Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post("simulate", JsonSerializer.Serialize(new { versionId = Guid.NewGuid() }), human)).Status);
+        var simulated = await Post("simulate", simulate, human);
+        Assert.Equal(HttpStatusCode.OK, simulated.Status);
+        using var reviewed = JsonDocument.Parse(simulated.Body);
+        Assert.Equal(candidate, reviewed.RootElement.GetProperty("versionId").GetGuid());
+        Assert.Equal(18, reviewed.RootElement.GetProperty("cases").GetInt32());
+        Assert.Equal(2, reviewed.RootElement.GetProperty("baselineAllowed").GetInt32());
+        Assert.Equal(4, reviewed.RootElement.GetProperty("candidateAllowed").GetInt32());
+        Assert.DoesNotContain("synthetic@example.invalid", simulated.Body);
+        var reviewId = reviewed.RootElement.GetProperty("reviewId").GetGuid();
+        var activate = JsonSerializer.Serialize(new { reviewId });
+        Assert.Equal(ownerOnly.VersionId, (await repository.GetActiveAsync(policyId))!.VersionId);
+
+        // The permission is checked again by the transactional repository even if an initial
+        // authenticated request saw the grant before revocation.
+        await Sql("DELETE FROM chronicle_gate.role_permissions WHERE workspace_id=@a AND permission='demo:policy:manage'");
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post("activate", activate, human)).Status);
+        var fencedStore = new PolicyRepository(cs, a, owner, GatewayPolicyManagement.Permission);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fencedStore.ActivateAsync(policyId, reviewId));
+        Assert.Equal(ownerOnly.VersionId, (await repository.GetActiveAsync(policyId))!.VersionId);
+        await Sql("INSERT INTO chronicle_gate.role_permissions VALUES (@a,@admin,'demo:policy:manage')");
+        Assert.Equal(HttpStatusCode.NoContent, (await Post("activate", activate, human)).Status);
+        Assert.Equal(candidate, (await repository.GetActiveAsync(policyId))!.VersionId);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post("activate", activate, human)).Status);
     }
 
     [Fact]
@@ -374,6 +438,8 @@ public sealed class GatewayAuthTests
         Assert.Equal(HttpStatusCode.ServiceUnavailable, result.StatusCode);
         using var demo = await client.GetAsync($"/api/workspaces/{Guid.NewGuid():D}/demo/customer");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, demo.StatusCode);
+        using var management = await client.PostAsync($"/api/workspaces/{Guid.NewGuid():D}/demo/policy/drafts", new StringContent("{}", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, management.StatusCode);
     }
 
     private static WebApplication BuildApp(Dictionary<string, string?> data)
@@ -383,11 +449,13 @@ public sealed class GatewayAuthTests
         builder.Configuration.AddInMemoryCollection(data);
         builder.Services.AddGatewayAccessProbe(builder.Configuration);
         builder.Services.AddSyntheticCustomerAccess(builder.Configuration);
+        builder.Services.AddGatewayPolicyManagement(builder.Configuration);
         builder.Services.Replace(ServiceDescriptor.Singleton<TimeProvider>(new FixedClock()));
         var app = builder.Build();
         app.UseRateLimiter();
         app.MapGatewayAccessProbe();
         app.MapSyntheticCustomerAccess();
+        app.MapGatewayPolicyManagement();
         return app;
     }
 
