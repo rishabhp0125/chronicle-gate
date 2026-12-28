@@ -36,3 +36,16 @@ identifiers are stored. No edge is recorded for denied projections. The audit an
 one transaction: a failure returns 503 without a projection or root header. Successful instrumented
 reads return `cg-lineage-root-id`; this is a reference, not authorization or a public graph API.
 This describes policy output generation, not proof of network delivery or external causation.
+
+## Scoped metadata inspection (CG-08c)
+
+Enable `ChronicleGate:Demo:EnableLineageRead=true` in addition to the synthetic customer and
+lineage capture flags, and apply all required migrations. Only a human bearer in the configured
+fictional workspace with the explicit persisted `demo:lineage:read` role permission may access
+`GET /api/workspaces/{workspaceId}/demo/lineage/{nodeId}?limit=128`. No implicit permission is
+granted by having a node ID, customer access, policy management, or a machine credential.
+The gateway rechecks and locks live identity/grants/session for each read. The output contains
+opaque node/edge IDs, typed relationships and confidence, evidence event ID and truncation flag.
+Unknown nodes return 404 after authorization; foreign workspace requests return 403.
+No raw values or arbitrary query/filter are exposed. This endpoint is not a public anonymous
+service or general-purpose production graph inspector. No UI or end-to-end browser claim yet.

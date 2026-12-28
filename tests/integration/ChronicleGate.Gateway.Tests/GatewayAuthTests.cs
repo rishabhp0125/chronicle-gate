@@ -209,6 +209,7 @@ public sealed class GatewayAuthTests
             ["ChronicleGate:Auth:JwtKeyBase64"] = Convert.ToBase64String(key),
             ["ChronicleGate:Demo:EnableSyntheticCustomer"] = "true",
             ["ChronicleGate:Demo:EnableCustomerLineage"] = "true",
+            ["ChronicleGate:Demo:EnableLineageRead"] = "true",
             ["ChronicleGate:Demo:EnablePolicyManagement"] = "true",
             ["ChronicleGate:Demo:WorkspaceId"] = a.ToString("D"),
             ["ChronicleGate:Demo:CustomerPolicyId"] = policyId.ToString("D"),
@@ -311,6 +312,42 @@ public sealed class GatewayAuthTests
             Assert.Null(await new ChronicleGate.Lineage.LineageGraph(b).ReadNeighborhoodAsync(lineageTx, allowed.Root.Value));
             await lineageTx.CommitAsync();
         }
+        async Task<(HttpStatusCode Status, string Body)> ReadGraph(Guid workspace, Guid node, string? token, string query = "")
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                $"/api/workspaces/{workspace:D}/demo/lineage/{node:D}" + query);
+            if (token is not null) request.Headers.TryAddWithoutValidation("Authorization", token);
+            using var response = await client.SendAsync(request);
+            Assert.True(response.Headers.CacheControl?.NoStore == true);
+            return (response.StatusCode, await response.Content.ReadAsStringAsync());
+        }
+        var rootId = allowed.Root!.Value;
+        Assert.Equal(HttpStatusCode.Unauthorized, (await ReadGraph(a, rootId, null)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ReadGraph(a, rootId, human)).Status);
+        await Sql("INSERT INTO chronicle_gate.role_permissions VALUES (@a,@admin,'demo:lineage:read'),(@b,@reader,'demo:lineage:read')");
+        Assert.Equal(HttpStatusCode.Forbidden, (await ReadGraph(b, rootId, "Bearer " + Jwt(b, owner, key, Now))).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ReadGraph(a, rootId, "Bearer " + Jwt(b, owner, key, Now))).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ReadGraph(a, rootId, Machine(machine))).Status);
+        Assert.Equal(HttpStatusCode.NotFound, (await ReadGraph(a, Guid.NewGuid(), human)).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ReadGraph(a, rootId, human, "?limit=129")).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ReadGraph(a, rootId, human, "?limit=1&limit=2")).Status);
+        var result = await ReadGraph(a, rootId, human, "?limit=1");
+        Assert.Equal(HttpStatusCode.OK, result.Status);
+        using (var graphJson = JsonDocument.Parse(result.Body))
+        {
+            Assert.Equal(rootId, graphJson.RootElement.GetProperty("root").GetProperty("nodeId").GetGuid());
+            Assert.Equal("DerivedOutput", graphJson.RootElement.GetProperty("root").GetProperty("kind").GetString());
+            Assert.True(graphJson.RootElement.GetProperty("truncated").GetBoolean());
+            var edge = graphJson.RootElement.GetProperty("neighbors")[0];
+            Assert.Equal("Observed", edge.GetProperty("confidence").GetString());
+            Assert.Equal("Derives", edge.GetProperty("relation").GetString());
+            Assert.NotEqual(Guid.Empty, edge.GetProperty("evidenceEventId").GetGuid());
+        }
+        Assert.DoesNotContain("Synthetic Customer", result.Body);
+        Assert.DoesNotContain("synthetic@example.invalid", result.Body);
+        Assert.DoesNotContain("SYNTHETIC-ONLY", result.Body);
+        await Sql("DELETE FROM chronicle_gate.role_permissions WHERE workspace_id=@a AND role_id=@admin AND permission='demo:lineage:read'");
+        Assert.Equal(HttpStatusCode.Forbidden, (await ReadGraph(a, rootId, human)).Status);
         await AssertDenied(a, Machine(machine)); // The agent does not own this row.
 
         var scopedAllow = new PolicyVersion(a, policyId, Guid.NewGuid(), [
@@ -644,12 +681,14 @@ public sealed class GatewayAuthTests
         builder.Services.AddGatewayAccessProbe(builder.Configuration);
         builder.Services.AddSyntheticCustomerAccess(builder.Configuration);
         builder.Services.AddGatewayPolicyManagement(builder.Configuration);
+        builder.Services.AddGatewayLineageRead(builder.Configuration);
         builder.Services.Replace(ServiceDescriptor.Singleton<TimeProvider>(new FixedClock()));
         var app = builder.Build();
         app.UseRateLimiter();
         app.MapGatewayAccessProbe();
         app.MapSyntheticCustomerAccess();
         app.MapGatewayPolicyManagement();
+        app.MapGatewayLineageRead();
         app.MapGatewayDemoSessions();
         return app;
     }
