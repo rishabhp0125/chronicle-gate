@@ -9,6 +9,7 @@
     <ProjectReference Include="../../packages/persistence/ChronicleGate.Persistence.csproj" />
     <ProjectReference Include="../../services/identity/ChronicleGate.Identity.csproj" />
     <ProjectReference Include="../../services/policy-store/ChronicleGate.PolicyStore.csproj" />
+    <ProjectReference Include="../../services/lineage-engine/ChronicleGate.Lineage.csproj" />
     <ProjectReference Include="../../services/event-processor/ChronicleGate.EventProcessor.csproj" />
     <ProjectReference Include="../../packages/developer-sdk/ChronicleGate.DeveloperSdk.csproj" />
   </ItemGroup>

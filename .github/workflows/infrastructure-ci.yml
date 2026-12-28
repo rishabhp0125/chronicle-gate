@@ -9,6 +9,7 @@ on:
       - 'services/policy-engine/**'
       - 'services/policy-store/**'
       - 'services/event-processor/**'
+      - 'services/lineage-engine/**'
       - 'packages/developer-sdk/**'
       - '.github/workflows/infrastructure-ci.yml'
   pull_request:
@@ -20,6 +21,7 @@ on:
       - 'services/policy-engine/**'
       - 'services/policy-store/**'
       - 'services/event-processor/**'
+      - 'services/lineage-engine/**'
       - 'packages/developer-sdk/**'
       - '.github/workflows/infrastructure-ci.yml'
 permissions:
