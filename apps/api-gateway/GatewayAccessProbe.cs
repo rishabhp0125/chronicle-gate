@@ -14,7 +14,9 @@ public static class GatewayAccessProbe
 
     public static IServiceCollection AddGatewayAccessProbe(this IServiceCollection services, IConfiguration config)
     {
-        services.AddSingleton(GatewayAuthenticator.FromConfiguration(config));
+        var sessions = GatewayDemoSessions.FromConfiguration(config);
+        services.AddSingleton(sessions);
+        services.AddSingleton(GatewayAuthenticator.FromConfiguration(config, sessions));
         services.AddSingleton(TimeProvider.System);
         services.AddRateLimiter(options =>
         {
@@ -71,19 +73,23 @@ public sealed class GatewayAuthenticator
     public const string ProbeRole = "gateway-probe";
     private readonly string? connectionString;
     private readonly HumanJwtValidator? jwt;
+    private readonly GatewayDemoSessions sessions;
     public bool Enabled => connectionString is not null;
 
-    private GatewayAuthenticator(string? connectionString, HumanJwtValidator? jwt) =>
-        (this.connectionString, this.jwt) = (connectionString, jwt);
+    private GatewayAuthenticator(string? connectionString, HumanJwtValidator? jwt, GatewayDemoSessions sessions) =>
+        (this.connectionString, this.jwt, this.sessions) = (connectionString, jwt, sessions);
 
-    public static GatewayAuthenticator FromConfiguration(IConfiguration config)
+    public static GatewayAuthenticator FromConfiguration(IConfiguration config) =>
+        FromConfiguration(config, GatewayDemoSessions.FromConfiguration(config));
+
+    internal static GatewayAuthenticator FromConfiguration(IConfiguration config, GatewayDemoSessions sessions)
     {
         var connection = config["ChronicleGate:Auth:Postgres"];
         var issuer = config["ChronicleGate:Auth:JwtIssuer"];
         var audience = config["ChronicleGate:Auth:JwtAudience"];
         var key = config["ChronicleGate:Auth:JwtKeyBase64"];
-        if (string.IsNullOrWhiteSpace(connection))
-            return new(null, null);
+        if (string.IsNullOrWhiteSpace(connection) || sessions.Required && !sessions.Enabled)
+            return new(null, null, sessions);
 
         try
         {
@@ -95,15 +101,15 @@ public sealed class GatewayAuthenticator
                 IncludeErrorDetail = false
             };
             if (string.IsNullOrWhiteSpace(issuer) && string.IsNullOrWhiteSpace(audience) && string.IsNullOrWhiteSpace(key))
-                return new(settings.ConnectionString, null); // machine credentials only
+                return new(settings.ConnectionString, null, sessions); // machine credentials only
             if (string.IsNullOrWhiteSpace(issuer) || string.IsNullOrWhiteSpace(audience) || string.IsNullOrWhiteSpace(key))
-                return new(null, null); // reject incomplete configuration
+                return new(null, null, sessions); // reject incomplete configuration
             var material = Convert.FromBase64String(key);
-            try { return new(settings.ConnectionString, new HumanJwtValidator(issuer, audience, material)); }
+            try { return new(settings.ConnectionString, new HumanJwtValidator(issuer, audience, material), sessions); }
             finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(material); }
         }
-        catch (ArgumentException) { return new(null, null); }
-        catch (FormatException) { return new(null, null); }
+        catch (ArgumentException) { return new(null, null, sessions); }
+        catch (FormatException) { return new(null, null, sessions); }
     }
 
     public async Task<bool> CheckAsync(Guid requestedWorkspace, string authorization,
@@ -120,6 +126,7 @@ public sealed class GatewayAuthenticator
             string.IsNullOrWhiteSpace(requiredPermission) || requiredPermission.Length > 64) return null;
 
         Guid identityId;
+        Guid? sessionId = null;
         ScopedCredential? credential = null;
         string? secret = null;
         bool human;
@@ -128,7 +135,9 @@ public sealed class GatewayAuthenticator
             human = true;
             // A signed, verified claim is the source for the workspace; route is merely a comparison.
             var subject = jwt?.Validate(authorization[7..], now);
-            if (subject is null || subject.WorkspaceId != requestedWorkspace) return null;
+            if (subject is null || subject.WorkspaceId != requestedWorkspace ||
+                !await sessions.AcceptsAsync(subject, now, cancellationToken)) return null;
+            sessionId = subject.SessionId;
             identityId = subject.IdentityId;
         }
         else if (authorization.StartsWith("ChronicleGate ", StringComparison.OrdinalIgnoreCase))
@@ -174,17 +183,19 @@ public sealed class GatewayAuthenticator
         if (!RoleAuthorization.Allows(identity, requestedWorkspace, requiredPermission,
             grants.Select(grant => new RoleGrant(grant.WorkspaceId, grant.IdentityId, grant.Permission))))
             return null;
-        return new AuthenticatedGatewayIdentity(identity, requiredPermission, credential?.CredentialId);
+        return new AuthenticatedGatewayIdentity(identity, requiredPermission, credential?.CredentialId, sessionId);
     }
 }
 
 // Can be issued only by trusted server code after live credential and permission verification.
 public sealed class AuthenticatedGatewayIdentity
 {
-    internal AuthenticatedGatewayIdentity(IdentityRecord identity, string permission, Guid? machineCredentialId) =>
-        (Identity, Permission, MachineCredentialId) = (identity, permission, machineCredentialId);
+    internal AuthenticatedGatewayIdentity(IdentityRecord identity, string permission, Guid? machineCredentialId, Guid? humanSessionId) =>
+        (Identity, Permission, MachineCredentialId, HumanSessionId) = (identity, permission, machineCredentialId, humanSessionId);
 
     public IdentityRecord Identity { get; }
     public string Permission { get; }
     internal Guid? MachineCredentialId { get; }
+    internal Guid? HumanSessionId { get; }
 }
+

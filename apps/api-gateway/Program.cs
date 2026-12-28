@@ -14,4 +14,6 @@ app.MapGet("/health/live", () => Results.Ok(GatewayHealth.For(profile)));
 app.MapGatewayAccessProbe();
 app.MapSyntheticCustomerAccess();
 app.MapGatewayPolicyManagement();
+app.MapGatewayDemoSessions();
 app.Run();
+

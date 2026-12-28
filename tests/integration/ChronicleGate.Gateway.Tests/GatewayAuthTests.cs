@@ -362,7 +362,7 @@ public sealed class GatewayAuthTests
         async Task<(HttpStatusCode Status, string Body)> Post(string action, string payload, string? auth = null, Guid? workspace = null)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post,
-                $"/api/workspaces/{workspace ?? a:D}/demo/policy/{action}");
+                $"/api/workspaces/{(workspace ?? a):D}/demo/policy/{action}");
             if (auth is not null) request.Headers.TryAddWithoutValidation("Authorization", auth);
             request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
             using var response = await client.SendAsync(request);
@@ -423,6 +423,156 @@ public sealed class GatewayAuthTests
     }
 
     [Fact]
+    public async Task OperatorSessionIssuanceIsBoundedScopedRevocableAndRequiresLiveDatabase()
+    {
+        await using var container = new PostgreSqlBuilder().WithImage("postgres:17-alpine").Build();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var ct = deadline.Token;
+        await container.StartAsync(ct);
+        var cs = container.GetConnectionString();
+        await using var tenant = new TenantMigrationContext(new DbContextOptionsBuilder<TenantMigrationContext>().UseNpgsql(cs).Options);
+        await tenant.Database.MigrateAsync(ct);
+        await using var policyMigration = new PolicyMigrationContext(PolicyMigrationContext.CreateOptions(cs));
+        await policyMigration.Database.MigrateAsync(ct);
+        await using var auditMigration = new AuditMigrationContext(AuditMigrationContext.CreateOptions(cs));
+        await auditMigration.Database.MigrateAsync(ct);
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        var actor = Guid.NewGuid();
+        var admin = Guid.NewGuid();
+        var policy = Guid.NewGuid();
+        await using var db = new NpgsqlConnection(cs);
+        await db.OpenAsync(ct);
+        async Task Sql(string sql)
+        {
+            await using var cmd = new NpgsqlCommand(sql, db);
+            cmd.Parameters.AddWithValue("a", a);
+            cmd.Parameters.AddWithValue("b", b);
+            cmd.Parameters.AddWithValue("actor", actor);
+            cmd.Parameters.AddWithValue("admin", admin);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        await Sql("""
+            INSERT INTO chronicle_gate.workspaces VALUES (@a,'A'),(@b,'B');
+            INSERT INTO chronicle_gate.identities(workspace_id,identity_id,identity_kind,display_name)
+            VALUES (@a,@actor,'human','Operator A'),(@b,@actor,'human','Operator B');
+            INSERT INTO chronicle_gate.roles VALUES (@a,@admin,'policy-admin'),(@b,@admin,'policy-admin');
+            INSERT INTO chronicle_gate.identity_roles VALUES (@a,@actor,@admin),(@b,@actor,@admin);
+            INSERT INTO chronicle_gate.role_permissions VALUES
+                (@a,@admin,'gateway:probe'),(@b,@admin,'gateway:probe'),
+                (@a,@admin,'demo:customer:read'),(@a,@admin,'demo:policy:manage');
+            """);
+        var store = new PolicyRepository(cs, a, actor);
+        var version = new PolicyVersion(a, policy, Guid.NewGuid(), [
+            new PolicyRule(Guid.NewGuid(), RuleEffect.Allow, "customer", "read", "policy-admin",
+                "support", RowScope.Workspace, ["name"], [])
+        ]);
+        await store.SaveDraftAsync(version, ct);
+        var review = await store.ReviewAsync(policy, version.VersionId, [
+            new PolicySimulationCase(new TrustedPolicyContext(a, actor, true, "customer", "read", "support", ["policy-admin"]),
+                new TrustedPolicyRow(a, actor, "customer", new Dictionary<string,string?> { ["name"]="fictional" }))
+        ], ct);
+        Assert.True(await store.ActivateAsync(policy, review.ReviewId, ct));
+
+        var key = RandomNumberGenerator.GetBytes(32);
+        var bootstrap = RandomNumberGenerator.GetBytes(32);
+        var proof = "ChronicleGateDemo " + Convert.ToHexString(bootstrap);
+        var config = new Dictionary<string, string?>
+        {
+            ["ChronicleGate:Auth:Postgres"] = cs,
+            ["ChronicleGate:Auth:JwtIssuer"] = "chronicle-tests",
+            ["ChronicleGate:Auth:JwtAudience"] = "chronicle-gateway",
+            ["ChronicleGate:Auth:JwtKeyBase64"] = Convert.ToBase64String(key),
+            ["ChronicleGate:Demo:EnableSyntheticCustomer"] = "true",
+            ["ChronicleGate:Demo:EnablePolicyManagement"] = "true",
+            ["ChronicleGate:Demo:EnableHumanSessions"] = "true",
+            ["ChronicleGate:Demo:WorkspaceId"] = a.ToString("D"),
+            ["ChronicleGate:Demo:CustomerPolicyId"] = policy.ToString("D"),
+            ["ChronicleGate:Demo:CustomerOwnerId"] = actor.ToString("D"),
+            ["ChronicleGate:Demo:CustomerResourceId"] = Guid.NewGuid().ToString("D"),
+            ["ChronicleGate:Demo:SessionActorId"] = actor.ToString("D"),
+            ["ChronicleGate:Demo:BootstrapSha256Hex"] = Convert.ToHexString(SHA256.HashData(bootstrap))
+        };
+        await using var app = BuildApp(config);
+        await app.StartAsync(ct);
+        using var client = app.GetTestClient();
+        client.BaseAddress = new Uri("https://localhost");
+        async Task<(HttpStatusCode Status, string Body)> Request(string tail, string? auth, Guid? workspace = null,
+            string? json = null, bool https = true, bool get = false)
+        {
+            using var request = new HttpRequestMessage(get ? HttpMethod.Get : HttpMethod.Post,
+                new Uri($"{(https ? "https" : "http")}://localhost/api/workspaces/{(workspace ?? a):D}/{tail}"));
+            if (auth is not null) request.Headers.TryAddWithoutValidation("Authorization", auth);
+            if (json is not null) request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var response = await client.SendAsync(request, ct);
+            Assert.True(response.Headers.CacheControl?.NoStore == true);
+            return (response.StatusCode, await response.Content.ReadAsStringAsync(ct));
+        }
+        const string sessionPath = "demo/session";
+        const string revokePath = "demo/session/revoke";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Request(sessionPath,null)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Request(sessionPath,"ChronicleGateDemo " + new string('0',64))).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Request(sessionPath,proof,b)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Request(sessionPath,proof,https:false)).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Request(sessionPath,proof,json:"""{"identityId":"forged"}""")).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Request("access-check","Bearer " + Jwt(a,actor,key,Now),get:true)).Status);
+        // Existing separately trusted JWTs outside the configured demo are unchanged.
+        Assert.Equal(HttpStatusCode.NoContent, (await Request("access-check","Bearer " + Jwt(b,actor,key,Now),b,get:true)).Status);
+
+        var first = await Request(sessionPath,proof);
+        Assert.Equal(HttpStatusCode.Created, first.Status);
+        using var json = JsonDocument.Parse(first.Body);
+        var token = json.RootElement.GetProperty("accessToken").GetString()!;
+        Assert.Equal(Now.AddMinutes(10), json.RootElement.GetProperty("expiresAt").GetDateTimeOffset());
+        var subject = new HumanJwtValidator("chronicle-tests","chronicle-gateway",key).Validate(token,Now)!;
+        Assert.Equal(a, subject.WorkspaceId);
+        Assert.Equal(actor, subject.IdentityId);
+        Assert.NotNull(subject.SessionId);
+        var bearer = "Bearer " + token;
+        Assert.Equal(HttpStatusCode.NoContent, (await Request("access-check",bearer,get:true)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Request("access-check",bearer,b,get:true)).Status);
+        Assert.Equal(HttpStatusCode.OK, (await Request("demo/customer",bearer,get:true)).Status);
+        Assert.Equal(HttpStatusCode.Created, (await Request("demo/policy/drafts",bearer,json:"""{"rules":[]}""")).Status);
+        var authenticator = app.Services.GetRequiredService<GatewayAuthenticator>();
+        Assert.Null(await authenticator.AuthenticateAsync(a,bearer,GatewayAuthenticator.Permission,Now.AddMinutes(10),ct));
+        // Persisted session scope and expiry are live; even a signed token fails if row unavailable.
+        await Sql("ALTER TABLE chronicle_gate.human_sessions RENAME TO human_sessions_unavailable");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await Request("access-check",bearer,get:true)).Status);
+        await Sql("ALTER TABLE chronicle_gate.human_sessions_unavailable RENAME TO human_sessions");
+
+        var issuance = await Task.WhenAll(Enumerable.Range(0, 9).Select(_ => Request(sessionPath,proof)));
+        Assert.Equal(7, issuance.Count(x => x.Status == HttpStatusCode.Created));
+        Assert.Equal(2, issuance.Count(x => x.Status == HttpStatusCode.TooManyRequests));
+        await using (var count = new NpgsqlCommand("SELECT count(*) FROM chronicle_gate.human_sessions",db))
+            Assert.Equal(8L, (long)(await count.ExecuteScalarAsync(ct))!);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Request(revokePath,bearer,b)).Status);
+        Assert.Equal(HttpStatusCode.NoContent, (await Request(revokePath,bearer)).Status);
+        Assert.Equal(HttpStatusCode.NoContent, (await Request(revokePath,bearer)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Request("demo/customer",bearer,get:true)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Request("demo/policy/drafts",bearer,json:"""{"rules":[]}""")).Status);
+        var fenced = new PolicyRepository(cs,a,actor,GatewayPolicyManagement.Permission,subject.SessionId,Now);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fenced.SaveDraftAsync(
+            new PolicyVersion(a,policy,Guid.NewGuid(),[]),ct));
+        // Bootstrap may refill a pruned slot, but deactivating the actor blocks further minting.
+        var refill = await Request(sessionPath,proof);
+        Assert.Equal(HttpStatusCode.Created, refill.Status);
+        using var refillJson = JsonDocument.Parse(refill.Body);
+        var activeBearer = "Bearer " + refillJson.RootElement.GetProperty("accessToken").GetString();
+        Assert.Equal(HttpStatusCode.NoContent, (await Request("access-check",activeBearer,get:true)).Status);
+        // Turning the module off cannot make a still-active minted token valid as a legacy JWT.
+        config["ChronicleGate:Demo:EnableHumanSessions"] = "false";
+        var disabled = GatewayAuthenticator.FromConfiguration(new ConfigurationBuilder().AddInMemoryCollection(config).Build());
+        Assert.Null(await disabled.AuthenticateAsync(a,activeBearer,GatewayAuthenticator.Permission,Now,ct));
+        await Sql("UPDATE chronicle_gate.identities SET is_active=false WHERE workspace_id=@a AND identity_id=@actor");
+        Assert.Equal(HttpStatusCode.Forbidden, (await Request(sessionPath,proof)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Request("access-check",activeBearer,get:true)).Status);
+        // Partial opt-in must fail closed, not restore legacy access.
+        config["ChronicleGate:Demo:EnableHumanSessions"] = "true";
+        config["ChronicleGate:Demo:BootstrapSha256Hex"] = null;
+        Assert.False(GatewayAuthenticator.FromConfiguration(new ConfigurationBuilder().AddInMemoryCollection(config).Build()).Enabled);
+    }
+
+    [Fact]
     public async Task NoDatabaseConfigurationDisablesProbe()
     {
         await using var app = BuildApp(new Dictionary<string, string?>
@@ -438,6 +588,8 @@ public sealed class GatewayAuthTests
         Assert.Equal(HttpStatusCode.ServiceUnavailable, result.StatusCode);
         using var demo = await client.GetAsync($"/api/workspaces/{Guid.NewGuid():D}/demo/customer");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, demo.StatusCode);
+        using var session = await client.PostAsync($"/api/workspaces/{Guid.NewGuid():D}/demo/session", null);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, session.StatusCode);
         using var management = await client.PostAsync($"/api/workspaces/{Guid.NewGuid():D}/demo/policy/drafts", new StringContent("{}", Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, management.StatusCode);
     }
@@ -456,6 +608,7 @@ public sealed class GatewayAuthTests
         app.MapGatewayAccessProbe();
         app.MapSyntheticCustomerAccess();
         app.MapGatewayPolicyManagement();
+        app.MapGatewayDemoSessions();
         return app;
     }
 
@@ -479,3 +632,4 @@ public sealed class GatewayAuthTests
         return $"{input}.{Encode(HMACSHA256.HashData(key, Encoding.ASCII.GetBytes(input)))}";
     }
 }
+

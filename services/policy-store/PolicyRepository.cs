@@ -18,7 +18,10 @@ public sealed class PolicyRepository
     private readonly Guid workspaceId;
     private readonly Guid actorId;
     private readonly string? requiredManagerPermission;
-    public PolicyRepository(string connectionString, Guid trustedWorkspaceId, Guid trustedActorId, string? requiredManagerPermission = null)
+    private readonly Guid? requiredHumanSessionId;
+    private readonly DateTimeOffset? sessionCheckTime;
+    public PolicyRepository(string connectionString, Guid trustedWorkspaceId, Guid trustedActorId,
+        string? requiredManagerPermission = null, Guid? requiredHumanSessionId = null, DateTimeOffset? sessionCheckTime = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         if (trustedWorkspaceId == Guid.Empty || trustedActorId == Guid.Empty) throw new ArgumentException("Invalid trusted scope.");
@@ -28,6 +31,10 @@ public sealed class PolicyRepository
         if (requiredManagerPermission is not null && (string.IsNullOrWhiteSpace(requiredManagerPermission) || requiredManagerPermission.Length > 64))
             throw new ArgumentException("Invalid required permission.");
         this.requiredManagerPermission = requiredManagerPermission;
+        if ((requiredHumanSessionId is null) != (sessionCheckTime is null) || requiredHumanSessionId == Guid.Empty)
+            throw new ArgumentException("Invalid required session.");
+        this.requiredHumanSessionId = requiredHumanSessionId;
+        this.sessionCheckTime = sessionCheckTime;
     }
 
     public async Task SaveDraftAsync(PolicyVersion version, CancellationToken ct = default)
@@ -173,6 +180,19 @@ public sealed class PolicyRepository
             grant.Parameters.AddWithValue("permission",requiredManagerPermission);
             if (await grant.ExecuteScalarAsync(ct) is null) throw new UnauthorizedAccessException();
         }
+        if (requiredHumanSessionId is Guid sessionId)
+        {
+            await using var session = new NpgsqlCommand("""
+                SELECT 1 FROM chronicle_gate.human_sessions
+                WHERE workspace_id=@w AND identity_id=@a AND session_id=@s
+                  AND NOT is_revoked AND issued_at<=@now AND expires_at>@now FOR SHARE
+                """, connection, tx);
+            session.Parameters.AddWithValue("w", workspaceId);
+            session.Parameters.AddWithValue("a", actorId);
+            session.Parameters.AddWithValue("s", sessionId);
+            session.Parameters.AddWithValue("now", sessionCheckTime!.Value.ToUniversalTime());
+            if (await session.ExecuteScalarAsync(ct) is null) throw new UnauthorizedAccessException();
+        }
     }
 
     private async Task<Pointer?> LockPolicyAsync(NpgsqlConnection conn,NpgsqlTransaction tx,Guid policyId,CancellationToken ct)
@@ -215,3 +235,4 @@ public sealed class PolicyRepository
     private sealed record StoredRule(Guid RuleId,RuleEffect Effect,string Resource,string Action,
         string? RequiredRole,string? RequiredPurpose,RowScope Scope,string[] Fields,string[] MaskedFields);
 }
+
