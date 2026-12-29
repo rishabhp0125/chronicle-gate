@@ -75,14 +75,15 @@ Select an adjacent node to navigate one hop at a time. The view flags truncation
 and distinguishes an empty neighborhood from an unavailable node. Lineage
 stays in the current session and clears on expiry and sign-out.
 
-## Anonymous demo session controls (CG-17d)
+## Anonymous demo sessions and scenarios (CG-17d–e)
 
 The overview displays these controls only when built with
 `VITE_ENABLE_ANONYMOUS_DEMO=true` and loaded over HTTPS. Serve the web app
-and the gateway's `/api/demo/anonymous/session` and
-`/api/demo/anonymous/session/revoke` routes on the same HTTPS origin. Enable
-the gateway feature and run its migrations as described in
-[anonymous demo sessions](DEMO_SESSIONS.md). The session routes ignore
+and the gateway's `/api/demo/anonymous/session`,
+`/api/demo/anonymous/session/revoke`, and
+`/api/demo/anonymous/scenarios/{slug}` routes on the same HTTPS origin.
+Enable the gateway feature and run its migrations as described in
+[anonymous demo sessions](DEMO_SESSIONS.md). The anonymous routes ignore
 `VITE_GATEWAY_ORIGIN`, which can still configure liveness and private operator
 requests. The standard HTTP Vite proxy does not exercise this feature.
 
@@ -91,12 +92,23 @@ and expiry. Check verifies the current scope on the gateway. End requests
 revocation and clears local state immediately. If the gateway response does not
 confirm revocation, server expiry remains the upper bound. The proof lives
 only in page memory, clears on expiry and page exit, and travels only in the
-anonymous authorization header for Check and End. Requests omit cookies and
-reject redirects. These controls cover the session lifecycle. Guided journeys,
-synthetic actions and public deployment are separate work.
+anonymous authorization header for Check, End, and scenario runs. Requests omit
+cookies and reject redirects. Scenario requests are POSTs to six fixed paths
+without a body or query string.
+
+With an active session, select Agent over-permission, Sensitive field exposure,
+Duplicate order, Payment outage, Cross-tenant attempt, or Policy regression.
+Each run shows fixture steps, individual checks, and the overall result.
+Policy fixtures report decisions and field names. Order fixtures model payment
+and inventory outcomes for fixed synthetic inputs. These steps are modeled.
+Observed traces, persisted order history, and public deployment are outside
+this slice. A scenario denial can mean the session reached its action budget.
+Check and End remain available while the local session is active.
 
 Run `npm test` and `npm run build` from `apps/web` to check the browser client
 contracts and compile the console. With a configured HTTPS gateway, check that
 two fresh pages get distinct IDs, Check verifies each scope, End revokes
-that session, and reload discards its local state. Verify the disabled build and
-the standard HTTP development page omit the controls.
+that session, and reload discards its local state. Run each registered scenario
+with enough action budget, check the modeled steps and outcomes, then verify
+that expiry and End clear the results. Verify the disabled build and the
+standard HTTP development page omit the controls.

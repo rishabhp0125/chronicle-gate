@@ -1,14 +1,76 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AnonymousDemoClient, AnonymousDemoError, type DemoScope } from './anonymousDemo.ts';
+import {
+  AnonymousDemoClient, AnonymousDemoError, demoScenarios,
+  type DemoScenarioResult, type DemoScenarioSlug, type DemoScope,
+} from './anonymousDemo.ts';
 
-type Operation = 'start' | 'verify' | 'end';
+type Operation = 'start' | 'verify' | 'end' | DemoScenarioSlug;
 type Notice = { text: string; error?: boolean };
+
+const policyReasons = [
+  'Invalid context', 'Tenant mismatch', 'Explicit deny', 'No matching allow',
+  'No visible fields', 'Allowed',
+];
+
+function ScenarioResult({ result }: { result: DemoScenarioResult }) {
+  const label = demoScenarios.find(item => item.slug === result.scenario)?.label;
+
+  return (
+    <section className="anonymous-demo-result" aria-labelledby="anonymous-demo-result-heading">
+      <h4 id="anonymous-demo-result-heading">{label} results</h4>
+      <p><strong>{result.passed ? 'All checks passed' : 'Some checks failed'}</strong></p>
+      <p>Run ID <code>{result.runId}</code></p>
+      <h5>Modeled steps</h5>
+      {result.kind === 'policy' ? (
+        <ol className="anonymous-demo-steps">
+          {result.observations.map((item, index) => (
+            <li key={index}>
+              <strong>{item.step}</strong>
+              <dl>
+                <div><dt>Credential</dt><dd>{item.credentialAllowed ? 'Allowed' : 'Denied'}</dd></div>
+                <div><dt>Grant</dt><dd>{item.grantAllowed ? 'Allowed' : 'Denied'}</dd></div>
+                <div><dt>Access</dt><dd>{item.allowed ? 'Allowed' : 'Denied'}</dd></div>
+                <div><dt>Policy version</dt><dd>{item.policyVersion ?? 'None'}</dd></div>
+                <div><dt>Policy reason</dt><dd>{item.reason === null ? 'Policy skipped' : policyReasons[item.reason]}</dd></div>
+                <div><dt>Visible fields</dt><dd>{item.visibleFields.join(', ') || 'None'}</dd></div>
+                <div><dt>Masked fields</dt><dd>{item.maskedFields.join(', ') || 'None'}</dd></div>
+              </dl>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <ol className="anonymous-demo-steps">
+          {result.observations.map((item, index) => (
+            <li key={index}>
+              <strong>{item.step}</strong>
+              <dl>
+                <div><dt>State</dt><dd>{item.state}</dd></div>
+                <div><dt>Units consumed</dt><dd>{item.consumedUnits}</dd></div>
+                <div><dt>Stock after attempt</dt><dd>{item.stockAfter}</dd></div>
+                <div><dt>Duplicate ignored</dt><dd>{item.duplicateIgnored ? 'Yes' : 'No'}</dd></div>
+                <div><dt>Fault applied</dt><dd>{item.faultApplied ? 'Yes' : 'No'}</dd></div>
+                <div><dt>Skipped after terminal state</dt><dd>{item.skippedAfterTerminal ? 'Yes' : 'No'}</dd></div>
+              </dl>
+            </li>
+          ))}
+        </ol>
+      )}
+      <h5>Checks</h5>
+      <ul className="anonymous-demo-checks">
+        {result.checks.map((check, index) => (
+          <li key={index}>{check.passed ? 'Passed' : 'Failed'} · {check.name}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 export function AnonymousDemoControls({ origin }: { origin: string }) {
   const [client] = useState(() => new AnonymousDemoClient(origin));
   const [scope, setScope] = useState<DemoScope | null>(null);
   const [pending, setPending] = useState<Operation | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [result, setResult] = useState<DemoScenarioResult | null>(null);
   const request = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -17,6 +79,7 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
       request.current = null;
       client.forget();
       setScope(null);
+      setResult(null);
       setPending(null);
       setNotice(null);
     }
@@ -40,6 +103,7 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
       request.current = null;
       client.forget();
       setScope(null);
+      setResult(null);
       setPending(null);
       setNotice({ text: 'The demo session expired. Start a new session to continue.' });
     }
@@ -58,28 +122,39 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
     request.current = controller;
     setPending(operation);
     setNotice(null);
-    if (operation === 'end') setScope(null);
+    if (operation === 'end') {
+      setScope(null);
+      setResult(null);
+    }
 
     try {
       const signal = controller.signal;
       if (operation === 'end') {
         await client.end(signal);
         if (request.current === controller) setNotice({ text: 'The gateway ended the demo session.' });
-      } else {
+      } else if (operation === 'start' || operation === 'verify') {
         const next = await (operation === 'start' ? client.start(signal) : client.verify(signal));
         if (request.current === controller) {
           setScope(next);
           setNotice({ text: operation === 'start' ? 'Demo session started.' : 'The gateway confirmed the session is active.' });
         }
+      } else {
+        setResult(null);
+        const next = await client.runScenario(operation, signal);
+        if (request.current === controller) {
+          setResult(next);
+          setNotice({ text: next.passed ? 'Scenario completed. All checks passed.' : 'Scenario completed. Some checks failed.' });
+        }
       }
     } catch (error) {
       if (request.current !== controller) return;
-      const message = error instanceof AnonymousDemoError ? error.message : 'The session request failed.';
+      const message = error instanceof AnonymousDemoError ? error.message : 'The demo request failed.';
       if (operation === 'end') {
         setNotice({ text: `The local session was cleared. Revocation could not be confirmed. ${message}`, error: true });
       } else {
         if (error instanceof AnonymousDemoError && (error.code === 'inactive' || error.code === 'invalid')) {
           setScope(null);
+          setResult(null);
         }
         setNotice({ text: message, error: true });
       }
@@ -97,7 +172,7 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
         <div><h2 id="anonymous-demo-heading">Anonymous demo session</h2></div>
       </div>
       <div className="anonymous-demo-body" aria-busy={pending !== null}>
-        <p>Start a temporary, isolated session. These controls manage the session lifecycle.</p>
+        <p>Start a temporary, isolated session to run registered scenarios.</p>
         {scope && (
           <dl className="anonymous-demo-scope">
             <div><dt>Session ID</dt><dd>{scope.sessionId}</dd></div>
@@ -117,6 +192,20 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
             {pending === 'start' ? 'Starting…' : pending === 'end' ? 'Ending…' : 'Start demo session'}
           </button>}
         </div>
+        {scope && (
+          <section className="anonymous-demo-scenarios" aria-labelledby="anonymous-demo-scenarios-heading">
+            <h3 id="anonymous-demo-scenarios-heading">Synthetic scenarios</h3>
+            <p>Each run evaluates a predefined fixture. The results show modeled behavior rather than observed traces or order history.</p>
+            <div className="anonymous-demo-actions">
+              {demoScenarios.map(({ slug, label }) => (
+                <button type="button" key={slug} disabled={pending !== null} onClick={() => void run(slug)}>
+                  {pending === slug ? `Running ${label.toLowerCase()}…` : label}
+                </button>
+              ))}
+            </div>
+            {result && <ScenarioResult result={result} />}
+          </section>
+        )}
       </div>
       {notice && <p role={notice.error ? 'alert' : 'status'} className={notice.error ? 'error-message' : 'card-footer'}>
         {notice.text}
