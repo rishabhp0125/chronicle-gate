@@ -60,10 +60,11 @@ public sealed class GatewayAnonymousDemoTests
         await demo.Database.MigrateAsync();
         await using var app = Build(cs);
         await app.StartAsync();
-        using var client = app.GetTestClient();
-        client.BaseAddress = new Uri("http://localhost");
-        using var denied = await client.PostAsync(Path,null);
+        using var insecureClient = app.GetTestClient();
+        insecureClient.BaseAddress = new Uri("http://localhost");
+        using var denied = await insecureClient.PostAsync(Path,null);
         Assert.Equal(HttpStatusCode.Forbidden,denied.StatusCode);
+        using var client = app.GetTestClient();
         client.BaseAddress = new Uri("https://localhost");
         using var body = await client.PostAsync(Path,new StringContent("{}"));
         Assert.Equal(HttpStatusCode.BadRequest,body.StatusCode);
