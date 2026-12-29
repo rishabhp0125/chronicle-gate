@@ -1,4 +1,5 @@
 using ChronicleGate.DemoSessions;
+using ChronicleGate.Demo.PolicyScenarios;
 using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
 
@@ -71,6 +72,27 @@ public sealed class GatewayAnonymousDemo : IDisposable
             if (!secret.All(Uri.IsHexDigit)) return Results.StatusCode(401);
             if (operation == "revoke")
                 return await sessions.RevokeAsync(id, secret, deadline.Token) ? Results.NoContent() : Results.StatusCode(403);
+            if (operation.StartsWith("scenario:", StringComparison.Ordinal))
+            {
+                PolicyScenario? scenario = operation["scenario:".Length..] switch
+                {
+                    "agent-over-permission" => PolicyScenario.AgentOverPermission,
+                    "sensitive-field-exposure" => PolicyScenario.SensitiveFieldExposure,
+                    "cross-tenant-attempt" => PolicyScenario.CrossTenantAttempt,
+                    "policy-regression" => PolicyScenario.PolicyRegression,
+                    _ => null
+                };
+                if (scenario is null) return Results.NotFound();
+                await using var connection = await database!.OpenConnectionAsync(deadline.Token);
+                await using var transaction = await connection.BeginTransactionAsync(deadline.Token);
+                var authorized = await sessions.ConsumeActionAsync(transaction, id, secret, deadline.Token);
+                if (authorized is null) return Results.StatusCode(403);
+                // Pure fixture evaluation under the same transaction as the reserved action.
+                // No actual policies or customer records are read or changed.
+                var outcome = new SyntheticPolicyScenarios(authorized.WorkspaceId).Run(Guid.NewGuid(), scenario.Value);
+                await transaction.CommitAsync(deadline.Token);
+                return Results.Ok(outcome);
+            }
             var scope = await sessions.AuthenticateAsync(id, secret, deadline.Token);
             return scope is null ? Results.StatusCode(403) : Results.Ok(scope);
         }
@@ -111,6 +133,8 @@ public static class GatewayAnonymousDemoEndpoints
             sessions.HandleAsync(context, "read", ct)).RequireRateLimiting(GatewayAnonymousDemo.Limiter);
         endpoints.MapPost(path + "/revoke", (HttpContext context, GatewayAnonymousDemo sessions, CancellationToken ct) =>
             sessions.HandleAsync(context, "revoke", ct)).RequireRateLimiting(GatewayAnonymousDemo.Limiter);
+        endpoints.MapPost("/api/demo/anonymous/scenarios/{scenario}", (string scenario, HttpContext context, GatewayAnonymousDemo sessions, CancellationToken ct) =>
+            sessions.HandleAsync(context, "scenario:" + scenario, ct)).RequireRateLimiting(GatewayAnonymousDemo.Limiter);
         return endpoints;
     }
 }

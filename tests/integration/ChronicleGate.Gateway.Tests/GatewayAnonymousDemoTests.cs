@@ -110,4 +110,69 @@ public sealed class GatewayAnonymousDemoTests
         await using var count = new NpgsqlCommand("SELECT count(*) FROM chronicle_gate.identity_roles",db);
         Assert.Equal(0L,(long)(await count.ExecuteScalarAsync())!);
     }
+
+    [Fact]
+    public async Task PolicyScenariosAreRegisteredAndConsumeOnlyVerifiedSessionActions()
+    {
+        await using var container = new PostgreSqlBuilder().WithImage("postgres:17-alpine").Build();
+        await container.StartAsync();
+        var cs = container.GetConnectionString();
+        await using var tenant = new TenantMigrationContext(new DbContextOptionsBuilder<TenantMigrationContext>().UseNpgsql(cs).Options);
+        await tenant.Database.MigrateAsync();
+        await using var demo = new DemoSessionMigrationContext(DemoSessionMigrationContext.CreateOptions(cs));
+        await demo.Database.MigrateAsync();
+        await using var app = Build(cs);
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.BaseAddress = new Uri("https://localhost");
+        using var issue = await client.PostAsync(Path,null);
+        Assert.Equal(HttpStatusCode.Created,issue.StatusCode);
+        using var payload = JsonDocument.Parse(await issue.Content.ReadAsStringAsync());
+        var id = payload.RootElement.GetProperty("sessionId").GetGuid();
+        var secret = payload.RootElement.GetProperty("secret").GetString();
+        var proof = $"ChronicleGateAnonymous {id:D}.{secret}";
+        const string route = "/api/demo/anonymous/scenarios/";
+        async Task<HttpResponseMessage> Run(string slug, string auth, HttpContent? content = null)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post,route+slug);
+            request.Headers.TryAddWithoutValidation("Authorization",auth);
+            request.Content=content;
+            return await client.SendAsync(request);
+        }
+        using var unknown = await Run("arbitrary",proof);
+        Assert.Equal(HttpStatusCode.NotFound,unknown.StatusCode);
+        using var wrong = await Run("policy-regression",$"ChronicleGateAnonymous {Guid.NewGuid():D}.{secret}");
+        Assert.Equal(HttpStatusCode.Forbidden,wrong.StatusCode);
+        using var body = await Run("policy-regression",proof,new StringContent("{}"));
+        Assert.Equal(HttpStatusCode.BadRequest,body.StatusCode);
+        foreach (var slug in new[]{"agent-over-permission","sensitive-field-exposure","cross-tenant-attempt","policy-regression"})
+        {
+            using var response = await Run(slug,proof);
+            Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            var json = await response.Content.ReadAsStringAsync();
+            using var outcome = JsonDocument.Parse(json);
+            Assert.True(outcome.RootElement.GetProperty("passed").GetBoolean());
+            Assert.True(outcome.RootElement.GetProperty("checks").GetArrayLength()>0);
+            Assert.DoesNotContain("fictional@example.invalid",json);
+            Assert.DoesNotContain("FICTIONAL-RESTRICTED",json);
+            Assert.DoesNotContain(secret!,json);
+        }
+        await using var db = new NpgsqlConnection(cs);
+        await db.OpenAsync();
+        await using var count = new NpgsqlCommand("SELECT used_actions FROM chronicle_gate.anonymous_demo_sessions WHERE session_id=@id",db);
+        count.Parameters.AddWithValue("id",id);
+        Assert.Equal(4,(int)(await count.ExecuteScalarAsync())!);
+        await using var cap = new NpgsqlCommand("UPDATE chronicle_gate.anonymous_demo_sessions SET used_actions=32 WHERE session_id=@id",db);
+        cap.Parameters.AddWithValue("id",id);
+        await cap.ExecuteNonQueryAsync();
+        using var denied = await Run("policy-regression",proof);
+        Assert.Equal(HttpStatusCode.Forbidden,denied.StatusCode);
+        using var revocation = new HttpRequestMessage(HttpMethod.Post,Path+"/revoke");
+        revocation.Headers.TryAddWithoutValidation("Authorization",proof);
+        using var revoked = await client.SendAsync(revocation);
+        Assert.Equal(HttpStatusCode.NoContent,revoked.StatusCode);
+        using var after = await Run("policy-regression",proof);
+        Assert.Equal(HttpStatusCode.Forbidden,after.StatusCode);
+    }
 }
