@@ -12,6 +12,7 @@ builder.Services.AddGatewayAnonymousDemo(builder.Configuration);
 var app = builder.Build();
 
 app.UseRateLimiter();
+app.MapBuiltConsole(builder.Configuration);
 app.MapGet("/health/live", () => Results.Ok(GatewayHealth.For(profile)));
 app.MapGatewayAccessProbe();
 app.MapSyntheticCustomerAccess();

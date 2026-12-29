@@ -1,0 +1,47 @@
+name: Anonymous browser acceptance
+on:
+  push:
+    paths:
+      - 'apps/**'
+      - 'packages/**'
+      - 'services/**'
+      - 'demo/**'
+      - 'tests/e2e/**'
+      - '.github/workflows/browser-ci.yml'
+  pull_request:
+    paths:
+      - 'apps/**'
+      - 'packages/**'
+      - 'services/**'
+      - 'demo/**'
+      - 'tests/e2e/**'
+      - '.github/workflows/browser-ci.yml'
+permissions:
+  contents: read
+jobs:
+  anonymous-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build actual opt-in web console
+        working-directory: apps/web
+        run: |
+          npm ci
+          VITE_ENABLE_ANONYMOUS_DEMO=true npm run build
+      - name: Install locked browser test dependencies
+        working-directory: tests/e2e
+        run: |
+          npm ci
+          npm audit --audit-level=high
+          npx --no-install playwright install --with-deps chromium
+      - name: Build actual gateway
+        run: dotnet build apps/api-gateway/ChronicleGate.Gateway.csproj -c Release
+      - name: Run real HTTPS and PostgreSQL browser acceptance
+        run: bash tests/e2e/run-anonymous-demo.sh

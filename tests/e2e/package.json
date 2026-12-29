@@ -1,0 +1,10 @@
+{
+  "name": "chronicle-gate-browser-e2e",
+  "private": true,
+  "scripts": {
+    "test": "node anonymous-demo.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.58.2"
+  }
+}
