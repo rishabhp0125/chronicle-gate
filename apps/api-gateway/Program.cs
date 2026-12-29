@@ -8,6 +8,7 @@ builder.Services.AddGatewayAccessProbe(builder.Configuration);
 builder.Services.AddSyntheticCustomerAccess(builder.Configuration);
 builder.Services.AddGatewayPolicyManagement(builder.Configuration);
 builder.Services.AddGatewayLineageRead(builder.Configuration);
+builder.Services.AddGatewayAnonymousDemo(builder.Configuration);
 var app = builder.Build();
 
 app.UseRateLimiter();
@@ -17,5 +18,6 @@ app.MapSyntheticCustomerAccess();
 app.MapGatewayPolicyManagement();
 app.MapGatewayLineageRead();
 app.MapGatewayDemoSessions();
+app.MapGatewayAnonymousDemo();
 app.Run();
 

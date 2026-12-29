@@ -41,6 +41,11 @@
 !services/event-processor/**/*.cs
 !services/event-processor/*.cs
 !services/event-processor/*.csproj
+!services/demo-sessions/
+!services/demo-sessions/**/
+!services/demo-sessions/**/*.cs
+!services/demo-sessions/*.cs
+!services/demo-sessions/*.csproj
 **/obj/
 **/bin/
 **/.env
