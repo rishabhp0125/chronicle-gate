@@ -64,13 +64,19 @@ async function newContext(browser) {
 }
 
 async function clickAndWait(page, button, method, path, expectedStatus) {
+  await controls(page).getByRole('button', { name: button, exact: true }).waitFor().catch(() => {
+    throw new JourneyError(`Expected ${button} control was not rendered.`);
+  });
   const [response] = await Promise.all([
     page.waitForResponse(response => {
       const url = new URL(response.url());
       return url.origin === origin && url.pathname === path && response.request().method() === method;
     }),
     controls(page).getByRole('button', { name: button, exact: true }).click(),
-  ]);
+  ]).catch(async () => {
+    const alert = await controls(page).getByRole('alert').count();
+    throw new JourneyError(`No matching HTTP response for ${button}; UI error notice present: ${alert > 0}.`);
+  });
   check(response.status() === expectedStatus, `Gateway returned HTTP ${response.status()}, expected ${expectedStatus}.`);
   check(response.url() === origin + path, 'Gateway request contained URL parameters.');
   check(/\bno-store\b/i.test(await response.headerValue('cache-control') ?? ''), 'Gateway response must declare no-store.');
@@ -100,7 +106,10 @@ async function assertNoDisplayedProof(page) {
 
 async function expectStatus(page, message) {
   const status = controls(page).getByRole('status').filter({ hasText: message });
-  await status.waitFor();
+  await status.waitFor().catch(async () => {
+    const alert = await controls(page).getByRole('alert').count();
+    throw new JourneyError(`Expected status not rendered; UI error notice present: ${alert > 0}.`);
+  });
   check(await status.innerText() === message, 'The session status message did not match.');
 }
 

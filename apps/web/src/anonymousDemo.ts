@@ -217,7 +217,7 @@ export class AnonymousDemoClient {
 
   constructor(
     pageOrigin: string,
-    request: typeof fetch = fetch,
+    request: typeof fetch = (input, init) => globalThis.fetch(input, init),
     now: () => number = Date.now,
   ) {
     this.#pageOrigin = pageOrigin;
