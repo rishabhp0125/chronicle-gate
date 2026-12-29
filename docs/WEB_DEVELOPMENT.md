@@ -14,7 +14,7 @@ npm run dev
 
 Open the Vite development URL printed by the terminal. Its local proxy sends /health requests to the actual gateway at 127.0.0.1:5083. Stop the gateway and refresh to verify the unavailable state. CI runs the contract tests and production build, and checks that the development proxy returns real gateway liveness from a built .NET gateway. An invalid or non-success response is never interpreted as healthy.
 
-For a hosted separate API, set public build variable `VITE_GATEWAY_ORIGIN` to the verified API HTTPS origin (not a secret or a URL path). The production API must first implement a narrowly scoped CORS policy for the verified frontend origin, or be served behind a same-origin reverse proxy. No deployment or public access claim is made here. Public demo authentication, tenant creation and data UI remain gated work.
+For a hosted separate API, set public build variable `VITE_GATEWAY_ORIGIN` to the verified API HTTPS origin (not a secret or a URL path). The production API must first implement a narrowly scoped CORS policy for the verified frontend origin, or be served behind a same-origin reverse proxy. No deployment or public access claim is made here. The anonymous session lifecycle has a separate same-origin setup below.
 
 The client does not poll automatically; checks occur on initial load and explicit refresh, with an eight-second timeout. The displayed status is process liveness only, never dependency readiness.
 
@@ -74,3 +74,29 @@ relation, observed or inferred confidence, and available evidence event IDs.
 Select an adjacent node to navigate one hop at a time. The view flags truncation
 and distinguishes an empty neighborhood from an unavailable node. Lineage
 stays in the current session and clears on expiry and sign-out.
+
+## Anonymous demo session controls (CG-17d)
+
+The overview displays these controls only when built with
+`VITE_ENABLE_ANONYMOUS_DEMO=true` and loaded over HTTPS. Serve the web app
+and the gateway's `/api/demo/anonymous/session` and
+`/api/demo/anonymous/session/revoke` routes on the same HTTPS origin. Enable
+the gateway feature and run its migrations as described in
+[anonymous demo sessions](DEMO_SESSIONS.md). The session routes ignore
+`VITE_GATEWAY_ORIGIN`, which can still configure liveness and private operator
+requests. The standard HTTP Vite proxy does not exercise this feature.
+
+Start allocates a server-managed session and shows its workspace, session ID
+and expiry. Check verifies the current scope on the gateway. End requests
+revocation and clears local state immediately. If the gateway response does not
+confirm revocation, server expiry remains the upper bound. The proof lives
+only in page memory, clears on expiry and page exit, and travels only in the
+anonymous authorization header for Check and End. Requests omit cookies and
+reject redirects. These controls cover the session lifecycle. Guided journeys,
+synthetic actions and public deployment are separate work.
+
+Run `npm test` and `npm run build` from `apps/web` to check the browser client
+contracts and compile the console. With a configured HTTPS gateway, check that
+two fresh pages get distinct IDs, Check verifies each scope, End revokes
+that session, and reload discards its local state. Verify the disabled build and
+the standard HTTP development page omit the controls.

@@ -120,3 +120,14 @@ code { background: #e6ebf4; border-radius: 5px; color: #284575; padding: 4px 8px
 .lineage-edges .lineage-node { text-align:left; padding:4px 8px; }
 .lineage code { overflow-wrap:anywhere; }
 .lineage-node code { display:block; }
+
+.anonymous-demo { margin-top: 26px; scroll-margin-top: 18px; }
+.anonymous-demo-body { display: grid; gap: 16px; padding: 24px; }
+.anonymous-demo-body > p { color: var(--muted); }
+.anonymous-demo-scope { display: grid; gap: 10px; margin: 0; }
+.anonymous-demo-scope dt { margin-bottom: 2px; }
+.anonymous-demo-scope dd { font-size: 15px; }
+.anonymous-demo-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 720px) {
+  .anonymous-demo-body { padding: 20px; }
+}

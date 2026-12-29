@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { AnonymousDemoClient, AnonymousDemoError, anonymousDemoOrigin } from '../src/anonymousDemo.ts';
+
+const origin = 'https://console.example.test';
+const path = '/api/demo/anonymous/session';
+const now = Date.parse('2026-12-29T12:00:00Z');
+const scopeResponse = {
+  sessionId: '91c03ab1-a0d8-48d4-8256-52350ddf2018',
+  workspaceId: '6e7c2556-124b-4bc3-9c73-b85be522c718',
+  expiresAt: '2026-12-29T12:15:00.1234567+00:00',
+};
+const secret = 'b9'.repeat(32);
+const issued = { ...scopeResponse, secret };
+const proof = 'ChronicleGateAnonymous ' + scopeResponse.sessionId + '.' + secret;
+
+function mockClient(...responses: Response[]) {
+  const requests: { url: string; init?: RequestInit }[] = [];
+  const client = new AnonymousDemoClient(origin, async (input, init) => {
+    requests.push({ url: String(input), init });
+    const response = responses.shift();
+    assert.ok(response, 'unexpected request');
+    return response;
+  }, () => now);
+  return { client, requests };
+}
+
+function signal() {
+  return new AbortController().signal;
+}
+
+function hasCode(code: AnonymousDemoError['code']) {
+  return (error: unknown) => error instanceof AnonymousDemoError && error.code === code &&
+    !error.message.includes(secret);
+}
+
+test('requires explicit opt-in and a canonical HTTPS page origin', async () => {
+  assert.equal(anonymousDemoOrigin(false, origin), null);
+  assert.equal(anonymousDemoOrigin(true, origin), origin);
+  for (const input of ['http://localhost:5173', '//console.example.test', origin + '/', origin + '?next=x',
+    origin + '#secret', 'https://name@console.example.test', 'null', 'file:///index.html']) {
+    assert.equal(anonymousDemoOrigin(true, input), null, input);
+  }
+  let sent = false;
+  const client = new AnonymousDemoClient('http://localhost:5173', async () => {
+    sent = true;
+    return Response.json(issued, { status: 201 });
+  });
+  await assert.rejects(client.start(signal()), hasCode('unavailable'));
+  assert.equal(sent, false);
+});
+
+test('uses only the anonymous lifecycle routes, with proof confined to the verified origin and header', async () => {
+  const { client, requests } = mockClient(
+    Response.json(issued, { status: 201 }), Response.json(scopeResponse), new Response(null, { status: 204 }),
+  );
+  assert.equal(requests.length, 0);
+  const scope = await client.start(signal());
+  const { sessionId, workspaceId, expiresAt } = scopeResponse;
+  assert.deepEqual(scope, { sessionId, workspaceId, expiresAt: Date.parse(expiresAt) });
+  assert.deepEqual(await client.verify(signal()), scope);
+  await client.end(signal());
+  await assert.rejects(client.verify(signal()), hasCode('inactive'));
+
+  assert.deepEqual(requests.map(({url, init}) => [url, init?.method, new Headers(init?.headers).get('authorization')]), [
+    [origin + path, 'POST', null], [origin + path, 'GET', proof], [origin + path + '/revoke', 'POST', proof],
+  ]);
+  for (const { init } of requests) {
+    assert.equal(init?.body, undefined);
+    assert.equal(init?.mode, 'same-origin');
+    assert.equal(init?.credentials, 'omit');
+    assert.equal(init?.cache, 'no-store');
+    assert.equal(init?.redirect, 'error');
+    assert.equal(init?.referrerPolicy, 'no-referrer');
+    assert.ok(init?.signal);
+  }
+});
+
+test('rejects malformed or expired starts and surfaces limited and unavailable separately', async () => {
+  const cases: [Response, AnonymousDemoError['code']][] = [
+    [new Response(secret, { status: 201 }), 'invalid'],
+    [Response.json({ ...issued, sessionId: '00000000-0000-0000-0000-000000000000' }, { status: 201 }), 'invalid'],
+    [Response.json({ ...issued, workspaceId: null }, { status: 201 }), 'invalid'],
+    [Response.json({ ...issued, expiresAt: 'later' }, { status: 201 }), 'invalid'],
+    [Response.json({ ...issued, expiresAt: '2026-12-29T12:17:00Z' }, { status: 201 }), 'invalid'],
+    [Response.json({ ...issued, expiresAt: new Date(now).toISOString() }, { status: 201 }), 'inactive'],
+    [Response.json({ ...issued, secret: 'g'.repeat(64) }, { status: 201 }), 'invalid'],
+    [Response.json(issued, { status: 200 }), 'unavailable'],
+    [new Response(secret, { status: 429 }), 'limited'],
+    [new Response(secret, { status: 503 }), 'unavailable'],
+  ];
+  for (const [response, code] of cases) {
+    const { client, requests } = mockClient(response);
+    await assert.rejects(client.start(signal()), hasCode(code));
+    await assert.rejects(client.verify(signal()), hasCode('inactive'));
+    assert.equal(requests.length, 1);
+  }
+});
+
+test('rejects and cancels oversized streamed session responses before accepting proof', async () => {
+  const encoder = new TextEncoder();
+  let cancelled = false;
+  const oversized = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(JSON.stringify(issued)));
+      controller.enqueue(encoder.encode(' '.repeat(8192)));
+    },
+    cancel() { cancelled = true; },
+  });
+  const { client } = mockClient(new Response(oversized, { status: 201 }));
+  await assert.rejects(client.start(signal()), hasCode('invalid'));
+  assert.equal(cancelled, true);
+  await assert.rejects(client.verify(signal()), hasCode('inactive'));
+});
+
+test('drops proof after the gateway rejects authorization or changes the verified scope', async () => {
+  const cases: [Response, AnonymousDemoError['code']][] = [
+    [new Response(null, { status: 401 }), 'inactive'],
+    [new Response(null, { status: 403 }), 'inactive'],
+    [Response.json({ ...scopeResponse, workspaceId: scopeResponse.sessionId }), 'invalid'],
+    [Response.json({ ...scopeResponse, expiresAt: '2026-12-29T12:16:00Z' }), 'invalid'],
+    [Response.json(issued), 'invalid'],
+  ];
+  for (const [response, code] of cases) {
+    const { client, requests } = mockClient(Response.json(issued, { status: 201 }), response);
+    await client.start(signal());
+    await assert.rejects(client.verify(signal()), hasCode(code));
+    await assert.rejects(client.verify(signal()), hasCode('inactive'));
+    assert.equal(requests.length, 2);
+  }
+});
+
+test('keeps an active proof after rate limited verification and discards it on unconfirmed end', async () => {
+  const { client, requests } = mockClient(
+    Response.json(issued, { status: 201 }), new Response(null, { status: 429 }),
+    Response.json(scopeResponse), new Response(null, { status: 503 }),
+  );
+  await client.start(signal());
+  await assert.rejects(client.verify(signal()), hasCode('limited'));
+  await client.verify(signal());
+  await assert.rejects(client.end(signal()), hasCode('unavailable'));
+  await assert.rejects(client.verify(signal()), hasCode('inactive'));
+  assert.equal(requests.length, 4);
+});
+
+test('discards expired proof before issuing a request', async () => {
+  let current = now;
+  let requestCount = 0;
+  const client = new AnonymousDemoClient(origin, async () => {
+    requestCount += 1;
+    return Response.json(issued, { status: 201 });
+  }, () => current);
+  await client.start(signal());
+  current = Date.parse(scopeResponse.expiresAt);
+  await assert.rejects(client.verify(signal()), hasCode('inactive'));
+  await assert.rejects(client.end(signal()), hasCode('inactive'));
+  assert.equal(requestCount, 1);
+});
+
+test('cancellation and page-state reset prevent late issuance from restoring a proof', async () => {
+  for (const cancel of ['abort', 'forget']) {
+    const controller = new AbortController();
+    const client = new AnonymousDemoClient(origin, async () => {
+      if (cancel === 'abort') controller.abort();
+      else client.forget();
+      return Response.json(issued, { status: 201 });
+    }, () => now);
+    await assert.rejects(client.start(controller.signal), hasCode('cancelled'));
+    await assert.rejects(client.verify(signal()), hasCode('inactive'));
+  }
+});
