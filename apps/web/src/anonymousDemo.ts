@@ -200,7 +200,7 @@ function parseExecutionSpan(value: unknown, expectedName: DemoExecutionSpan['nam
       (causationId !== null && !isId(causationId)) || !isNonnegativeInteger(elapsedMicroseconds)) {
     throw new AnonymousDemoError('invalid-scenario');
   }
-  return { name, spanId, parentSpanId, eventId: eventId.toLowerCase(),
+  return { name: expectedName, spanId, parentSpanId, eventId: eventId.toLowerCase(),
     causationId: causationId?.toLowerCase() ?? null, elapsedMicroseconds };
 }
 
