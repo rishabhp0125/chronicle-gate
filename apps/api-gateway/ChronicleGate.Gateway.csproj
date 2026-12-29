@@ -12,5 +12,6 @@
     <ProjectReference Include="../../services/lineage-engine/ChronicleGate.Lineage.csproj" />
     <ProjectReference Include="../../services/event-processor/ChronicleGate.EventProcessor.csproj" />
     <ProjectReference Include="../../packages/developer-sdk/ChronicleGate.DeveloperSdk.csproj" />
+    <ProjectReference Include="../../services/demo-sessions/ChronicleGate.DemoSessions.csproj" />
   </ItemGroup>
 </Project>

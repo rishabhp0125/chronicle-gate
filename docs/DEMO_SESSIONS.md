@@ -3,7 +3,7 @@
 This internal PostgreSQL module allocates a fresh server-generated workspace and
 proof for each anonymously admitted synthetic session. No caller can choose a
 workspace or identity; no human, role, permission, operator token or policy
-bypass is created. It is **not wired to a public route**. It never calls real
+bypass is created. The opt-in gateway lifecycle boundary is implemented below; it is not publicly deployed. It never calls real
 customer/payment services or modifies hosting.
 
 ## Bounds and authorization
@@ -67,7 +67,30 @@ No generic child-table deletion, orphan reuse or cleanup of populated workspaces
 The PostgreSQL suite tests retained dependencies, unrelated workspaces, provenance,
 caps, rolling rate limits, safe slot reuse, and unsafe-schema refusal.
 
-Remaining: secure anonymous HTTP boundary, per-request and failed-attempt rate
-limits, synthetic fixture lifecycle and retention coordinated across populated
+Remaining: synthetic fixture lifecycle and retention coordinated across populated
 tenant tables, isolated UI and all six end-to-end scenarios. No hosted writes
 or paid services.
+
+## Opt-in anonymous HTTP lifecycle (CG-17c)
+
+Disabled by default. Enable only on a trusted HTTPS boundary using explicit
+`ChronicleGate:Demo:EnableAnonymousSessions=true` and the server-only
+`ChronicleGate:Demo:AnonymousPostgres` connection (apply tenant and session
+migrations first). Do not expose an internal database connection to clients.
+No forwarded-header trust is configured by this change: a verified trusted
+proxy configuration or direct TLS is still required before hosted operation.
+
+- POST /api/demo/anonymous/session: empty body, no authorization or cookie;
+  returns 201 with sessionId, workspaceId, expiresAt, secret once.
+- GET /api/demo/anonymous/session: Authorization: ChronicleGateAnonymous
+  <session-id>.<64-hex-secret>; returns only server-derived scope and expiry.
+- POST /api/demo/anonymous/session/revoke: same proof; empty body, 204 if revoked.
+
+All responses are no-store; query strings, cookies, cross-site browser
+requests and bodies are rejected. No CORS expansion, no operator access,
+no local storage recommendation. Invalid proofs are rejected before or by
+the database; a shared per-process fixed-window 40/minute limiter with no
+queue covers all three endpoints, in addition to DB admission caps; request
+handling has an eight-second deadline. The route does not authorize any
+synthetic action; future actions require the transactional action fence.
+No public service, migrations against hosting, or feature-complete claims.
