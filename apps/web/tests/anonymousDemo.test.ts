@@ -326,3 +326,22 @@ test('discards late scenario responses when the request is cancelled or the page
     await assert.rejects(client.runScenario('duplicate-order', controller.signal), hasCode('cancelled'));
   }
 });
+
+test('default transport invokes browser-style fetch with the global receiver', async () => {
+  const original = globalThis.fetch;
+  let sent = false;
+  try {
+    globalThis.fetch = async function (this: typeof globalThis, input, init) {
+      assert.equal(this, globalThis);
+      assert.equal(String(input), origin + path);
+      assert.equal(init?.method, 'POST');
+      sent = true;
+      return Response.json(issued, { status: 201 });
+    };
+    const client = new AnonymousDemoClient(origin, undefined, () => now);
+    assert.equal((await client.start(signal())).sessionId, scopeResponse.sessionId);
+    assert.equal(sent, true);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

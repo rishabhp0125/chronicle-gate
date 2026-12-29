@@ -115,4 +115,25 @@ through the actual order model under the same transactional action fence.
 The response labels its evidence `synthetic-fixture`: it is not an observed
 production or persisted order history. No payment service, broker, or actual
 customer order is contacted. Trace integration, populated workspace lifecycle,
-UI, browser and hosting acceptance remain. This is not public deployment.
+browser and hosting acceptance remain. This is not public deployment.
+
+## Same-origin browser acceptance (CG-17/18)
+
+A trusted deployment or local runner can explicitly configure an absolute
+`ChronicleGate:Web:DistPath` pointing to a dedicated Vite dist directory
+(containing index.html and assets). Without it the gateway remains API-only.
+Only the index and assets are exposed, no arbitrary fallback or repository files.
+Build with `VITE_ENABLE_ANONYMOUS_DEMO=true`; HTTPS remains mandatory for all
+anonymous routes. This does not configure trusted forwarded headers or a public
+host, and no migrations run at gateway startup.
+
+The browser workflow uses a fresh disposable loopback PostgreSQL database,
+explicit tenant/session migrations, temporary self-signed test TLS, the actual
+compiled console and gateway, and Chromium. It never uploads browser traces,
+credentials, screenshots or artifacts. The self-signed certificate exception is
+only for the isolated test endpoint. Reproduce on an isolated machine with
+.NET 10, Node 24, Docker and Playwright installed via the locked test manifest:
+
+`bash tests/e2e/run-anonymous-demo.sh` after building the gateway and opt-in web
+console. Do not run against live credentials or a shared database. No production
+hosting, actual trace/persisted fixture history, or full release claim follows.
