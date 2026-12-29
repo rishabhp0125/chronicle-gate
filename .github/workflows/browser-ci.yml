@@ -20,7 +20,7 @@ permissions:
   contents: read
 jobs:
   anonymous-browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Standard public runner supported by pinned Playwright
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
