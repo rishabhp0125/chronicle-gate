@@ -3,6 +3,7 @@ using ChronicleGate.Demo.PolicyScenarios;
 using ChronicleGate.Replay;
 using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
+using System.Text.Json;
 
 namespace ChronicleGate.Gateway;
 
@@ -10,6 +11,7 @@ namespace ChronicleGate.Gateway;
 public sealed class GatewayAnonymousDemo : IDisposable
 {
     internal const string Limiter = "anonymous-demo-session";
+    private static readonly JsonSerializerOptions FixtureJson = new(JsonSerializerDefaults.Web);
     private readonly NpgsqlDataSource? database;
     private readonly AnonymousDemoSessions? sessions;
     private GatewayAnonymousDemo(NpgsqlDataSource? source)
@@ -73,6 +75,14 @@ public sealed class GatewayAnonymousDemo : IDisposable
             if (!secret.All(Uri.IsHexDigit)) return Results.StatusCode(401);
             if (operation == "revoke")
                 return await sessions.RevokeAsync(id, secret, deadline.Token) ? Results.NoContent() : Results.StatusCode(403);
+            if (operation.StartsWith("run:", StringComparison.Ordinal))
+            {
+                if (!Guid.TryParseExact(operation["run:".Length..],"D",out var runId) || runId==Guid.Empty)
+                    return Results.NotFound();
+                var saved = await sessions.ReadRunAsync(id,secret,runId,deadline.Token);
+                return !saved.Authorized ? Results.StatusCode(403) :
+                    saved.Payload is null ? Results.NotFound() : Results.Content(saved.Payload,"application/json");
+            }
             if (operation.StartsWith("scenario:", StringComparison.Ordinal))
             {
                 var slug = operation["scenario:".Length..];
@@ -96,8 +106,10 @@ public sealed class GatewayAnonymousDemo : IDisposable
                 object outcome = scenario is { } policy
                     ? new SyntheticPolicyScenarios(authorized.WorkspaceId).Run(runId, policy)
                     : RegisteredAnonymousOrderScenarios.Run(authorized.WorkspaceId, runId, slug);
+                var json = JsonSerializer.Serialize(outcome,outcome.GetType(),FixtureJson);
+                await sessions.RecordRunAsync(transaction,authorized,runId,json,deadline.Token);
                 await transaction.CommitAsync(deadline.Token);
-                return Results.Ok(outcome);
+                return Results.Content(json,"application/json");
             }
             var scope = await sessions.AuthenticateAsync(id, secret, deadline.Token);
             return scope is null ? Results.StatusCode(403) : Results.Ok(scope);
@@ -141,6 +153,8 @@ public static class GatewayAnonymousDemoEndpoints
             sessions.HandleAsync(context, "revoke", ct)).RequireRateLimiting(GatewayAnonymousDemo.Limiter);
         endpoints.MapPost("/api/demo/anonymous/scenarios/{scenario}", (string scenario, HttpContext context, GatewayAnonymousDemo sessions, CancellationToken ct) =>
             sessions.HandleAsync(context, "scenario:" + scenario, ct)).RequireRateLimiting(GatewayAnonymousDemo.Limiter);
+        endpoints.MapGet("/api/demo/anonymous/runs/{runId}", (string runId, HttpContext context, GatewayAnonymousDemo sessions, CancellationToken ct) =>
+            sessions.HandleAsync(context, "run:" + runId, ct)).RequireRateLimiting(GatewayAnonymousDemo.Limiter);
         return endpoints;
     }
 }

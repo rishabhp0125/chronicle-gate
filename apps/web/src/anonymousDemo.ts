@@ -1,5 +1,6 @@
 const sessionPath = '/api/demo/anonymous/session';
 const scenariosPath = '/api/demo/anonymous/scenarios/';
+const runsPath = '/api/demo/anonymous/runs/';
 
 export const demoScenarios = [
   { slug: 'agent-over-permission', label: 'Agent over-permission', policy: 0 },
@@ -60,7 +61,7 @@ export type DemoScope = Readonly<{
 type DemoSession = { scope: DemoScope; proof: string };
 
 type DemoErrorCode = 'inactive' | 'limited' | 'unavailable' | 'invalid' | 'cancelled' |
-  'scenario-denied' | 'invalid-scenario';
+  'scenario-denied' | 'invalid-scenario' | 'run-not-found' | 'run-mismatch';
 
 export class AnonymousDemoError extends Error {
   readonly code: DemoErrorCode;
@@ -74,6 +75,8 @@ export class AnonymousDemoError extends Error {
       cancelled: 'The session request was cancelled.',
       'scenario-denied': 'The gateway denied this scenario request. The session may have reached its action limit.',
       'invalid-scenario': 'The gateway returned an invalid scenario response.',
+      'run-not-found': 'The saved run could not be found for this session.',
+      'run-mismatch': 'The saved run did not match the displayed result.',
     }[code]);
     this.code = code;
   }
@@ -286,6 +289,26 @@ export class AnonymousDemoClient {
     const result = parseScenario(await readPayload(response, 'invalid-scenario'), registered);
     this.#assertCurrentSession(session, signal);
     return result;
+  }
+
+  async verifySavedRun(displayed: DemoScenarioResult, signal: AbortSignal): Promise<void> {
+    const registered = demoScenarios.find(item => item.slug === displayed.scenario);
+    if (!registered || !isId(displayed.runId)) throw new AnonymousDemoError('invalid-scenario');
+    const session = this.#activeSession();
+    const response = await this.#send('GET', runsPath + displayed.runId, signal, session.proof);
+    this.#assertCurrentSession(session, signal);
+    if (response.status === 401 || response.status === 403) {
+      this.forget();
+      throw new AnonymousDemoError('inactive');
+    }
+    if (response.status === 404) throw new AnonymousDemoError('run-not-found');
+    this.#expect(response, 200);
+    const saved = parseScenario(await readPayload(response, 'invalid-scenario'), registered);
+    this.#assertCurrentSession(session, signal);
+    // Both models come from parseScenario, which constructs fields in a fixed order.
+    if (saved.runId !== displayed.runId || JSON.stringify(saved) !== JSON.stringify(displayed)) {
+      throw new AnonymousDemoError('run-mismatch');
+    }
   }
 
   #assertCurrentSession(session: DemoSession, signal: AbortSignal): void {

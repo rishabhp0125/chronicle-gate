@@ -19,9 +19,8 @@ customer/payment services or modifies hosting.
   The slot range and uniqueness enforce a physical row-count bound.
 - CG-17b adds internal empty-workspace retention. Numeric slots can be recycled
   only after complete atomic removal of a verified, service-managed, expired
-  workspace. IDs and proofs are never reused. All unmarked, renamed or nonempty
-  workspaces stay retained; exhaustion fails closed until a separate coordinated
-  synthetic lifecycle exists. No public production availability claim.
+  workspace. IDs and proofs are never reused. All unmarked, renamed or unknown-dependent workspaces stay retained.
+  Explicit managed retention of the bounded scenario run table is described below. No public production availability claim.
 - AuthenticateAsync is a proof/expiry snapshot only. Future work must call
   ConsumeActionAsync in the **same transaction** as the scoped synthetic
   operation, using the workspace returned from that method. It locks the row
@@ -63,12 +62,11 @@ keeps both workspace and session. Unsafe cascading/deferred foreign keys or cust
 triggers/rules on the target tables abort cleanup. The design relies on the
 current tenant schema where workspace-owned data references the workspace
 through restrictive foreign keys. Future migrations must maintain that invariant.
-No generic child-table deletion, orphan reuse or cleanup of populated workspaces.
+No generic child-table deletion or orphan reuse; the empty-only method never deletes populated workspaces.
 The PostgreSQL suite tests retained dependencies, unrelated workspaces, provenance,
 caps, rolling rate limits, safe slot reuse, and unsafe-schema refusal.
 
-Remaining: synthetic fixture lifecycle and retention coordinated across populated
-tenant tables, isolated UI and all six end-to-end scenarios. No hosted writes
+Remaining: broader instrumented tenant-table lifecycle and deployment. No hosted writes
 or paid services.
 
 ## Opt-in anonymous HTTP lifecycle (CG-17c)
@@ -106,16 +104,15 @@ the same transaction. A failed transaction rolls back the action. A
 successful result contains the fixture run ID, synthetic observations,
 field names (not values), named checks and pass status. No client-supplied
 workspace or fixture content, actual customer data, operator authority,
-policy mutation, persisted scenario state or external calls are involved.
+policy mutation or external calls are involved. The registered public outcome is persisted as described below.
 Unknown slugs return 404 after syntactic proof validation; invalid, expired,
 revoked or exhausted proofs cannot run an action. The existing global
 request limiter and database caps apply. The two additional registered slugs are `duplicate-order` (S03) and
 `payment-outage` (S04). They run a bounded, isolated synthetic order fixture
 through the actual order model under the same transactional action fence.
 The response labels its evidence `synthetic-fixture`: it is not an observed
-production or persisted order history. No payment service, broker, or actual
-customer order is contacted. Trace integration, populated workspace lifecycle,
-browser and hosting acceptance remain. This is not public deployment.
+production or actual order history. No payment service, broker, or actual
+customer order is contacted. Distributed trace integration and hosting acceptance remain. This is not public deployment.
 
 ## Same-origin browser acceptance (CG-17/18)
 
@@ -136,4 +133,31 @@ only for the isolated test endpoint. Reproduce on an isolated machine with
 
 `bash tests/e2e/run-anonymous-demo.sh` after building the gateway and opt-in web
 console. Do not run against live credentials or a shared database. No production
-hosting, actual trace/persisted fixture history, or full release claim follows.
+hosting, observed distributed trace, or full release claim follows.
+
+## Saved synthetic scenario outcomes (CG-17/09)
+
+Apply the new AnonymousScenarioRuns migration after the prior two demo-session
+migrations. Every successful registered scenario now records its server-generated,
+bounded public outcome in the same transaction as its reserved action, or rolls
+back together. One row per action number (1–32), max 8 KiB JSON text per row, max
+64 sessions. The recorded_at value is database time. No request payload, proof,
+customer field values, real effects, or operator data are recorded. This is
+saved modeled evidence, not a distributed execution trace.
+
+GET /api/demo/anonymous/runs/{runId} requires the same proof, direct HTTPS,
+no-store restrictions and existing rate limiter. The read and authorization
+share one transaction and session lock. It returns exactly the registered
+outcome, 403 for invalid/expired/revoked credentials and 404 for missing or another
+session's run (no disclosure). Reads do not consume a write action. The console
+can explicitly verify its displayed result against the saved outcome. Reload
+forgets proof as before.
+
+Trusted internal maintenance may call CleanupExpiredManagedWorkspacesAsync
+to retire only the known scenario run rows before deleting the eligible
+service-managed expired workspace/session pair. Unknown dependencies cause all
+candidate deletions to roll back; unsafe cascading/deferred/unvalidated foreign
+keys or custom triggers/rules on any of the three tables abort. No automatic
+maintenance or public delete route is introduced. Empty-only maintenance still
+retains any runs. Broader instrumented trace lifecycle, automated maintenance and
+production hosting remain pending.

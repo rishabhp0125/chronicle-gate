@@ -51,6 +51,29 @@ public sealed class RetentionManagedDemoSessions : Migration
         """);
 }
 
+// Only service-produced fixture outcome data, bounded by the existing action reservation.
+[DbContext(typeof(DemoSessionMigrationContext))]
+[Migration("20261229000100_AnonymousScenarioRuns")]
+public sealed class AnonymousScenarioRuns : Migration
+{
+    protected override void Up(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+        CREATE TABLE chronicle_gate.anonymous_scenario_runs (
+            session_id uuid NOT NULL REFERENCES chronicle_gate.anonymous_demo_sessions(session_id),
+            action_number integer NOT NULL CHECK (action_number BETWEEN 1 AND 32),
+            run_id uuid NOT NULL UNIQUE CHECK (run_id <> '00000000-0000-0000-0000-000000000000'),
+            payload text NOT NULL CHECK (octet_length(payload) BETWEEN 2 AND 8192
+                AND jsonb_typeof(payload::jsonb)='object'
+                AND (payload::jsonb->>'runId')::uuid IS NOT DISTINCT FROM run_id),
+            recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY(session_id,action_number)
+        );
+        REVOKE ALL ON chronicle_gate.anonymous_scenario_runs FROM PUBLIC;
+        """);
+
+    protected override void Down(MigrationBuilder migrationBuilder) =>
+        migrationBuilder.Sql("DROP TABLE chronicle_gate.anonymous_scenario_runs;");
+}
+
 [DbContext(typeof(DemoSessionMigrationContext))]
 public sealed class DemoSessionMigrationSnapshot : ModelSnapshot
 {

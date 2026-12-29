@@ -159,6 +159,7 @@ public sealed class GatewayAnonymousDemoTests
         Assert.Equal(HttpStatusCode.BadRequest,query.StatusCode);
         using var body = await Run("payment-outage",proof,new StringContent("{}"));
         Assert.Equal(HttpStatusCode.BadRequest,body.StatusCode);
+        var savedIds = new List<Guid>();
         foreach (var slug in new[]{"agent-over-permission","sensitive-field-exposure","cross-tenant-attempt","policy-regression","duplicate-order","payment-outage"})
         {
             using var response = await Run(slug,proof);
@@ -168,7 +169,13 @@ public sealed class GatewayAnonymousDemoTests
             using var outcome = JsonDocument.Parse(json);
             Assert.True(outcome.RootElement.GetProperty("passed").GetBoolean());
             Assert.True(outcome.RootElement.GetProperty("checks").GetArrayLength()>0);
-            Assert.NotEqual(Guid.Empty,outcome.RootElement.GetProperty("runId").GetGuid());
+            var runId = outcome.RootElement.GetProperty("runId").GetGuid();
+            Assert.NotEqual(Guid.Empty,runId);
+            savedIds.Add(runId);
+            using var saved = await ReadRun(runId,proof);
+            Assert.Equal(HttpStatusCode.OK,saved.StatusCode);
+            Assert.True(saved.Headers.CacheControl?.NoStore);
+            Assert.Equal(json,await saved.Content.ReadAsStringAsync());
             if (slug is "duplicate-order" or "payment-outage")
             {
                 Assert.Equal(slug,outcome.RootElement.GetProperty("scenario").GetString());
@@ -179,8 +186,24 @@ public sealed class GatewayAnonymousDemoTests
             Assert.DoesNotContain("FICTIONAL-RESTRICTED",json);
             Assert.DoesNotContain(secret!,json);
         }
+        async Task<HttpResponseMessage> ReadRun(Guid runId,string auth)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get,$"/api/demo/anonymous/runs/{runId:D}");
+            request.Headers.TryAddWithoutValidation("Authorization",auth);
+            return await client.SendAsync(request);
+        }
+        var otherProof = $"ChronicleGateAnonymous {otherId:D}.{second.RootElement.GetProperty("secret").GetString()}";
+        using var foreignRead = await ReadRun(savedIds[0],otherProof);
+        Assert.Equal(HttpStatusCode.NotFound,foreignRead.StatusCode);
+        using var missing = await ReadRun(Guid.NewGuid(),otherProof);
+        Assert.Equal(foreignRead.StatusCode,missing.StatusCode);
+        using var badRead = await ReadRun(savedIds[0],$"ChronicleGateAnonymous {otherId:D}.{secret}");
+        Assert.Equal(HttpStatusCode.Forbidden,badRead.StatusCode);
         await using var db = new NpgsqlConnection(cs);
         await db.OpenAsync();
+        await using var stored = new NpgsqlCommand("SELECT count(*) FROM chronicle_gate.anonymous_scenario_runs WHERE session_id=@id",db);
+        stored.Parameters.AddWithValue("id",id);
+        Assert.Equal(6L,(long)(await stored.ExecuteScalarAsync())!);
         await using var count = new NpgsqlCommand("SELECT used_actions FROM chronicle_gate.anonymous_demo_sessions WHERE session_id=@id",db);
         count.Parameters.AddWithValue("id",id);
         Assert.Equal(6,(int)(await count.ExecuteScalarAsync())!);
@@ -197,5 +220,7 @@ public sealed class GatewayAnonymousDemoTests
         Assert.Equal(HttpStatusCode.NoContent,revoked.StatusCode);
         using var after = await Run("duplicate-order",proof);
         Assert.Equal(HttpStatusCode.Forbidden,after.StatusCode);
+        using var afterRead = await ReadRun(savedIds[0],proof);
+        Assert.Equal(HttpStatusCode.Forbidden,afterRead.StatusCode);
     }
 }

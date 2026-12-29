@@ -171,6 +171,7 @@ test('cancellation and page-state reset prevent late issuance from restoring a p
 });
 
 const scenarioPath = '/api/demo/anonymous/scenarios/';
+const runsPath = '/api/demo/anonymous/runs/';
 const runId = 'e5aa0871-56a5-4d01-96f2-e5216e732eea';
 const policyObservation = {
   step: 'foreign-row',
@@ -230,6 +231,90 @@ test('runs the six registered scenario routes with header-only proof and returns
     assert.equal(init?.redirect, 'error');
     assert.equal(init?.cache, 'no-store');
     assert.equal(init?.referrerPolicy, 'no-referrer');
+  }
+});
+
+test('verifies a displayed policy or order result through the same-origin, header-only saved run GET', async () => {
+  const cases = [
+    ['cross-tenant-attempt', policyResult],
+    ['duplicate-order', orderResult],
+  ] as const;
+  for (const [slug, payload] of cases) {
+    const { client, requests } = mockClient(
+      Response.json(issued, { status: 201 }),
+      Response.json(payload),
+      Response.json({ secret, ...Object.fromEntries(Object.entries(payload).reverse()) }),
+    );
+    await client.start(signal());
+    const displayed = await client.runScenario(slug, signal());
+    assert.equal(await client.verifySavedRun(displayed, signal()), undefined);
+    assert.equal(requests.length, 3);
+    const { url, init } = requests[2];
+    assert.equal(url, origin + runsPath + runId);
+    assert.equal(init?.method, 'GET');
+    assert.deepEqual([...new Headers(init?.headers)], [['authorization', proof]]);
+    assert.equal(init?.body, undefined);
+    assert.equal(init?.mode, 'same-origin');
+    assert.equal(init?.credentials, 'omit');
+    assert.equal(init?.cache, 'no-store');
+    assert.equal(init?.redirect, 'error');
+    assert.equal(init?.referrerPolicy, 'no-referrer');
+    assert.ok(init?.signal);
+  }
+});
+
+test('rejects invalid run routes and a saved result with a different ID, scenario, check or observation', async () => {
+  const cases: [Response, AnonymousDemoError['code']][] = [
+    [Response.json({ ...policyResult, runId: scopeResponse.sessionId }), 'run-mismatch'],
+    [Response.json({ ...policyResult, scenario: 0 }), 'invalid-scenario'],
+    [Response.json({ ...policyResult, checks: [{ name: 'other-check', passed: true }] }), 'run-mismatch'],
+    [Response.json({ ...policyResult, checks: [{ ...checks[0], passed: false }], passed: false }), 'run-mismatch'],
+    [Response.json({ ...policyResult, observations: [{ ...policyObservation, allowed: true }] }), 'run-mismatch'],
+    [new Response(JSON.stringify(policyResult) + ' '.repeat(8192)), 'invalid-scenario'],
+  ];
+  const { client, requests } = mockClient(
+    Response.json(issued, { status: 201 }), Response.json(policyResult), ...cases.map(([response]) => response),
+  );
+  await client.start(signal());
+  const displayed = await client.runScenario('cross-tenant-attempt', signal());
+  await assert.rejects(
+    client.verifySavedRun({ ...displayed, runId: '../session/revoke' }, signal()), hasCode('invalid-scenario'),
+  );
+  assert.equal(requests.length, 2);
+  for (const [, code] of cases) {
+    await assert.rejects(client.verifySavedRun(displayed, signal()), hasCode(code));
+  }
+});
+
+test('handles saved run HTTP failures privately and clears proof when the gateway denies authorization', async () => {
+  const { client, requests } = mockClient(
+    Response.json(issued, { status: 201 }), Response.json(orderResult),
+    ...[404, 429, 503, 403].map(status => new Response(secret, { status })),
+  );
+  await client.start(signal());
+  const displayed = await client.runScenario('duplicate-order', signal());
+  const codes = ['run-not-found', 'limited', 'unavailable', 'inactive'] as const;
+  for (const code of codes) {
+    await assert.rejects(client.verifySavedRun(displayed, signal()), hasCode(code));
+  }
+  await assert.rejects(client.verifySavedRun(displayed, signal()), hasCode('inactive'));
+  assert.equal(requests.length, 6);
+});
+
+test('discards saved run responses when cancelled or when the session is forgotten', async () => {
+  for (const cancel of ['abort', 'forget']) {
+    const controller = new AbortController();
+    const client = new AnonymousDemoClient(origin, async input => {
+      if (String(input) === origin + path) return Response.json(issued, { status: 201 });
+      if (String(input) === origin + runsPath + runId) {
+        if (cancel === 'abort') controller.abort();
+        else client.forget();
+      }
+      return Response.json(orderResult);
+    }, () => now);
+    await client.start(signal());
+    const displayed = await client.runScenario('duplicate-order', signal());
+    await assert.rejects(client.verifySavedRun(displayed, controller.signal), hasCode('cancelled'));
   }
 });
 
