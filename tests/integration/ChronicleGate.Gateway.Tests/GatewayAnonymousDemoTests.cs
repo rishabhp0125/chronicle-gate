@@ -112,7 +112,7 @@ public sealed class GatewayAnonymousDemoTests
     }
 
     [Fact]
-    public async Task PolicyScenariosAreRegisteredAndConsumeOnlyVerifiedSessionActions()
+    public async Task AllSixScenariosAreRegisteredAndConsumeOnlyVerifiedSessionActions()
     {
         await using var container = new PostgreSqlBuilder().WithImage("postgres:17-alpine").Build();
         await container.StartAsync();
@@ -132,20 +132,34 @@ public sealed class GatewayAnonymousDemoTests
         var secret = payload.RootElement.GetProperty("secret").GetString();
         var proof = $"ChronicleGateAnonymous {id:D}.{secret}";
         const string route = "/api/demo/anonymous/scenarios/";
-        async Task<HttpResponseMessage> Run(string slug, string auth, HttpContent? content = null)
+        using var other = await client.PostAsync(Path,null);
+        Assert.Equal(HttpStatusCode.Created,other.StatusCode);
+        using var second = JsonDocument.Parse(await other.Content.ReadAsStringAsync());
+        var otherId = second.RootElement.GetProperty("sessionId").GetGuid();
+        Assert.NotEqual(payload.RootElement.GetProperty("workspaceId").GetGuid(),second.RootElement.GetProperty("workspaceId").GetGuid());
+        async Task<HttpResponseMessage> Run(string slug, string auth, HttpContent? content = null, string? header = null, string? value = null)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post,route+slug);
             request.Headers.TryAddWithoutValidation("Authorization",auth);
             request.Content=content;
+            if (header is not null) request.Headers.TryAddWithoutValidation(header,value);
             return await client.SendAsync(request);
         }
         using var unknown = await Run("arbitrary",proof);
         Assert.Equal(HttpStatusCode.NotFound,unknown.StatusCode);
-        using var wrong = await Run("policy-regression",$"ChronicleGateAnonymous {Guid.NewGuid():D}.{secret}");
+        using var wrong = await Run("duplicate-order",$"ChronicleGateAnonymous {Guid.NewGuid():D}.{secret}");
         Assert.Equal(HttpStatusCode.Forbidden,wrong.StatusCode);
-        using var body = await Run("policy-regression",proof,new StringContent("{}"));
+        using var foreign = await Run("payment-outage",$"ChronicleGateAnonymous {otherId:D}.{secret}");
+        Assert.Equal(HttpStatusCode.Forbidden,foreign.StatusCode);
+        using var crossSite = await Run("duplicate-order",proof,header:"Sec-Fetch-Site",value:"cross-site");
+        Assert.Equal(HttpStatusCode.BadRequest,crossSite.StatusCode);
+        using var cookie = await Run("payment-outage",proof,header:"Cookie",value:"untrusted=1");
+        Assert.Equal(HttpStatusCode.BadRequest,cookie.StatusCode);
+        using var query = await Run("duplicate-order?workspace=untrusted",proof);
+        Assert.Equal(HttpStatusCode.BadRequest,query.StatusCode);
+        using var body = await Run("payment-outage",proof,new StringContent("{}"));
         Assert.Equal(HttpStatusCode.BadRequest,body.StatusCode);
-        foreach (var slug in new[]{"agent-over-permission","sensitive-field-exposure","cross-tenant-attempt","policy-regression"})
+        foreach (var slug in new[]{"agent-over-permission","sensitive-field-exposure","cross-tenant-attempt","policy-regression","duplicate-order","payment-outage"})
         {
             using var response = await Run(slug,proof);
             Assert.Equal(HttpStatusCode.OK,response.StatusCode);
@@ -154,6 +168,13 @@ public sealed class GatewayAnonymousDemoTests
             using var outcome = JsonDocument.Parse(json);
             Assert.True(outcome.RootElement.GetProperty("passed").GetBoolean());
             Assert.True(outcome.RootElement.GetProperty("checks").GetArrayLength()>0);
+            Assert.NotEqual(Guid.Empty,outcome.RootElement.GetProperty("runId").GetGuid());
+            if (slug is "duplicate-order" or "payment-outage")
+            {
+                Assert.Equal(slug,outcome.RootElement.GetProperty("scenario").GetString());
+                Assert.Equal("synthetic-fixture",outcome.RootElement.GetProperty("evidence").GetString());
+                Assert.True(outcome.RootElement.GetProperty("observations").GetArrayLength()>0);
+            }
             Assert.DoesNotContain("fictional@example.invalid",json);
             Assert.DoesNotContain("FICTIONAL-RESTRICTED",json);
             Assert.DoesNotContain(secret!,json);
@@ -162,17 +183,19 @@ public sealed class GatewayAnonymousDemoTests
         await db.OpenAsync();
         await using var count = new NpgsqlCommand("SELECT used_actions FROM chronicle_gate.anonymous_demo_sessions WHERE session_id=@id",db);
         count.Parameters.AddWithValue("id",id);
-        Assert.Equal(4,(int)(await count.ExecuteScalarAsync())!);
+        Assert.Equal(6,(int)(await count.ExecuteScalarAsync())!);
+        count.Parameters["id"].Value = otherId;
+        Assert.Equal(0,(int)(await count.ExecuteScalarAsync())!);
         await using var cap = new NpgsqlCommand("UPDATE chronicle_gate.anonymous_demo_sessions SET used_actions=32 WHERE session_id=@id",db);
         cap.Parameters.AddWithValue("id",id);
         await cap.ExecuteNonQueryAsync();
-        using var denied = await Run("policy-regression",proof);
+        using var denied = await Run("payment-outage",proof);
         Assert.Equal(HttpStatusCode.Forbidden,denied.StatusCode);
         using var revocation = new HttpRequestMessage(HttpMethod.Post,Path+"/revoke");
         revocation.Headers.TryAddWithoutValidation("Authorization",proof);
         using var revoked = await client.SendAsync(revocation);
         Assert.Equal(HttpStatusCode.NoContent,revoked.StatusCode);
-        using var after = await Run("policy-regression",proof);
+        using var after = await Run("duplicate-order",proof);
         Assert.Equal(HttpStatusCode.Forbidden,after.StatusCode);
     }
 }

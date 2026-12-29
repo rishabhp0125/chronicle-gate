@@ -11,6 +11,9 @@ COPY services/event-processor/ChronicleGate.EventProcessor.csproj services/event
 COPY packages/developer-sdk/ChronicleGate.DeveloperSdk.csproj packages/developer-sdk/
 COPY services/demo-sessions/ChronicleGate.DemoSessions.csproj services/demo-sessions/
 COPY demo/policy-scenarios/ChronicleGate.Demo.PolicyScenarios.csproj demo/policy-scenarios/
+COPY packages/outbox/ChronicleGate.Outbox.csproj packages/outbox/
+COPY demo/commerce/ChronicleGate.Demo.Commerce.csproj demo/commerce/
+COPY services/replay-engine/ChronicleGate.Replay.csproj services/replay-engine/
 COPY apps/api-gateway/ChronicleGate.Gateway.csproj apps/api-gateway/
 RUN dotnet restore apps/api-gateway/ChronicleGate.Gateway.csproj
 COPY packages/shared-contracts/ packages/shared-contracts/
@@ -23,6 +26,9 @@ COPY services/event-processor/ services/event-processor/
 COPY packages/developer-sdk/ packages/developer-sdk/
 COPY services/demo-sessions/ services/demo-sessions/
 COPY demo/policy-scenarios/ demo/policy-scenarios/
+COPY packages/outbox/ packages/outbox/
+COPY demo/commerce/ demo/commerce/
+COPY services/replay-engine/ services/replay-engine/
 COPY apps/api-gateway/ apps/api-gateway/
 RUN dotnet publish apps/api-gateway/ChronicleGate.Gateway.csproj -c Release --no-restore -o /app/publish /p:UseAppHost=false
 
