@@ -169,3 +169,160 @@ test('cancellation and page-state reset prevent late issuance from restoring a p
     await assert.rejects(client.verify(signal()), hasCode('inactive'));
   }
 });
+
+const scenarioPath = '/api/demo/anonymous/scenarios/';
+const runId = 'e5aa0871-56a5-4d01-96f2-e5216e732eea';
+const policyObservation = {
+  step: 'foreign-row',
+  policyVersion: 'f3fe10e7-786a-45b6-9ef5-b850c7aed156',
+  credentialAllowed: true,
+  grantAllowed: true,
+  allowed: false,
+  reason: 1,
+  visibleFields: [],
+  maskedFields: [],
+};
+const checks = [{ name: 'foreign-row-denied', passed: true }];
+const policyResult = { runId, scenario: 2, observations: [policyObservation], checks, passed: true };
+const orderResult = {
+  runId, scenario: 'duplicate-order', evidence: 'synthetic-fixture',
+  observations: ['attempt-1', 'attempt-2', 'attempt-3'].map(step => ({
+    step,
+    state: 'Paid',
+    consumedUnits: 1,
+    stockAfter: 9,
+    duplicateIgnored: true,
+    faultApplied: false,
+    skippedAfterTerminal: false,
+  })),
+  checks: [{ name: 'inventory-consumed-once', passed: true }],
+  passed: true,
+};
+
+test('runs the six registered scenario routes with header-only proof and returns bounded display data', async () => {
+  const cases = [
+    ['agent-over-permission', { ...policyResult, scenario: 0 }, 'policy'],
+    ['sensitive-field-exposure', { ...policyResult, scenario: 1 }, 'policy'],
+    ['duplicate-order', orderResult, 'order'],
+    ['payment-outage', { ...orderResult, scenario: 'payment-outage' }, 'order'],
+    ['cross-tenant-attempt', policyResult, 'policy'],
+    ['policy-regression', { ...policyResult, scenario: 3 }, 'policy'],
+  ] as const;
+  const { client, requests } = mockClient(
+    Response.json(issued, { status: 201 }),
+    ...cases.map(([, payload]) => Response.json({ ...payload, secret })),
+  );
+  await client.start(signal());
+  for (const [slug, payload, kind] of cases) {
+    const result = await client.runScenario(slug, signal());
+    assert.deepEqual(result, {
+      runId, scenario: slug, kind, observations: payload.observations, checks: payload.checks, passed: true,
+    });
+    assert.equal(JSON.stringify(result).includes(secret), false);
+  }
+  assert.deepEqual(requests.slice(1).map(({ url }) => url), cases.map(([slug]) => origin + scenarioPath + slug));
+  for (const { init } of requests.slice(1)) {
+    assert.equal(init?.method, 'POST');
+    assert.deepEqual([...new Headers(init?.headers)], [['authorization', proof]]);
+    assert.equal(init?.body, undefined);
+    assert.equal(init?.credentials, 'omit');
+    assert.equal(init?.mode, 'same-origin');
+    assert.equal(init?.redirect, 'error');
+    assert.equal(init?.cache, 'no-store');
+    assert.equal(init?.referrerPolicy, 'no-referrer');
+  }
+});
+
+test('does not send non-registered routes or scenarios without an active session', async () => {
+  const { client, requests } = mockClient(Response.json(issued, { status: 201 }));
+  await assert.rejects(client.runScenario('duplicate-order', signal()), hasCode('inactive'));
+  await client.start(signal());
+  await assert.rejects(
+    client.runScenario('../session/revoke' as Parameters<typeof client.runScenario>[0], signal()),
+    hasCode('invalid-scenario'),
+  );
+  assert.equal(requests.length, 1);
+});
+
+test('rejects malformed or oversized scenario data while preserving proof for revocation', async () => {
+  const cases = [
+    Response.json({ ...policyResult, scenario: 0 }),
+    Response.json({ ...policyResult, observations: [{ ...policyObservation, reason: 6 }] }),
+    Response.json({ ...policyResult, observations: [{ ...policyObservation, visibleFields: [secret] }] }),
+    Response.json({ ...policyResult, checks: [{ name: secret, passed: true }] }),
+    Response.json({ ...policyResult, checks: Array(11).fill(checks[0]) }),
+    Response.json({ ...policyResult, passed: false }),
+    new Response(JSON.stringify(policyResult) + ' '.repeat(8192)),
+  ];
+  const { client, requests } = mockClient(
+    Response.json(issued, { status: 201 }), ...cases, new Response(null, { status: 204 }),
+  );
+  await client.start(signal());
+  for (const _ of cases) {
+    await assert.rejects(client.runScenario('cross-tenant-attempt', signal()), hasCode('invalid-scenario'));
+  }
+  await client.end(signal());
+  assert.equal(requests.at(-1)?.url, origin + path + '/revoke');
+  assert.equal(new Headers(requests.at(-1)?.init?.headers).get('authorization'), proof);
+});
+
+test('requires explicit fixture evidence and bounded order observations, and accepts a failed check', async () => {
+  const cases = [
+    { ...orderResult, evidence: 'observed' },
+    { ...orderResult, observations: [] },
+    { ...orderResult, observations: Array(3).fill({ ...orderResult.observations[0], stockAfter: -1 }) },
+  ];
+  const failed = { ...orderResult, checks: [{ name: 'stock-conserved', passed: false }], passed: false };
+  const { client } = mockClient(
+    Response.json(issued, { status: 201 }), ...cases.map(item => Response.json(item)), Response.json(failed),
+  );
+  await client.start(signal());
+  for (const _ of cases) {
+    await assert.rejects(client.runScenario('duplicate-order', signal()), hasCode('invalid-scenario'));
+  }
+  const result = await client.runScenario('duplicate-order', signal());
+  assert.equal(result.passed, false);
+  assert.deepEqual(result.checks, failed.checks);
+});
+
+test('scenario 403 and 429 preserve proof, and 401 and expiry clear it', async () => {
+  const { client, requests } = mockClient(
+    Response.json(issued, { status: 201 }), new Response(secret, { status: 403 }),
+    new Response(secret, { status: 429 }), new Response(null, { status: 204 }),
+    Response.json(issued, { status: 201 }), new Response(secret, { status: 401 }),
+  );
+  await client.start(signal());
+  await assert.rejects(client.runScenario('duplicate-order', signal()), hasCode('scenario-denied'));
+  await assert.rejects(client.runScenario('duplicate-order', signal()), hasCode('limited'));
+  await client.end(signal());
+  assert.equal(new Headers(requests[3]?.init?.headers).get('authorization'), proof);
+  await client.start(signal());
+  await assert.rejects(client.runScenario('duplicate-order', signal()), hasCode('inactive'));
+  await assert.rejects(client.end(signal()), hasCode('inactive'));
+  assert.equal(requests.length, 6);
+
+  let current = now;
+  let sent = 0;
+  const expired = new AnonymousDemoClient(origin, async () => {
+    sent++;
+    return Response.json(issued, { status: 201 });
+  }, () => current);
+  await expired.start(signal());
+  current = Date.parse(scopeResponse.expiresAt);
+  await assert.rejects(expired.runScenario('duplicate-order', signal()), hasCode('inactive'));
+  assert.equal(sent, 1);
+});
+
+test('discards late scenario responses when the request is cancelled or the page forgets the session', async () => {
+  for (const cancel of ['abort', 'forget']) {
+    const controller = new AbortController();
+    const client = new AnonymousDemoClient(origin, async input => {
+      if (String(input) === origin + path) return Response.json(issued, { status: 201 });
+      if (cancel === 'abort') controller.abort();
+      else client.forget();
+      return Response.json(orderResult);
+    }, () => now);
+    await client.start(signal());
+    await assert.rejects(client.runScenario('duplicate-order', controller.signal), hasCode('cancelled'));
+  }
+});

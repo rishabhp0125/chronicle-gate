@@ -128,6 +128,15 @@ code { background: #e6ebf4; border-radius: 5px; color: #284575; padding: 4px 8px
 .anonymous-demo-scope dt { margin-bottom: 2px; }
 .anonymous-demo-scope dd { font-size: 15px; }
 .anonymous-demo-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.anonymous-demo-scenarios,.anonymous-demo-result { display: grid; gap: 12px; }
+.anonymous-demo-scenarios { padding-top: 16px; border-top: 1px solid var(--border); }
+.anonymous-demo-scenarios > p,.anonymous-demo-result > p { color: var(--muted); }
+.anonymous-demo-result { padding: 16px; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; }
+.anonymous-demo-result h4,.anonymous-demo-result h5 { margin: 0; font-size: 1rem; }
+.anonymous-demo-steps,.anonymous-demo-checks { margin: 0; padding-inline-start: 22px; }
+.anonymous-demo-steps { display: grid; gap: 12px; }
+.anonymous-demo-steps dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(175px,100%),1fr)); gap: 8px; margin: 6px 0 0; }
+.anonymous-demo-steps dd { font-size: 14px; }
 @media (max-width: 720px) {
   .anonymous-demo-body { padding: 20px; }
 }

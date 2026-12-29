@@ -14,5 +14,6 @@
     <ProjectReference Include="../../packages/developer-sdk/ChronicleGate.DeveloperSdk.csproj" />
     <ProjectReference Include="../../services/demo-sessions/ChronicleGate.DemoSessions.csproj" />
     <ProjectReference Include="../../demo/policy-scenarios/ChronicleGate.Demo.PolicyScenarios.csproj" />
+    <ProjectReference Include="../../services/replay-engine/ChronicleGate.Replay.csproj" />
   </ItemGroup>
 </Project>

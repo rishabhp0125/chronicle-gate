@@ -91,15 +91,14 @@ requests and bodies are rejected. No CORS expansion, no operator access,
 no local storage recommendation. Invalid proofs are rejected before or by
 the database; a shared per-process fixed-window 40/minute limiter with no
 queue covers all three endpoints, in addition to DB admission caps; request
-handling has an eight-second deadline. The route does not authorize any
-synthetic action; future actions require the transactional action fence.
+handling has an eight-second deadline. Scenario routes use the transactional action fence described below.
 No public service, migrations against hosting, or feature-complete claims.
 
 ## Registered anonymous policy scenarios (CG-17e)
 
 With the same opt-in HTTPS boundary, POST an empty body to
 `/api/demo/anonymous/scenarios/{scenario}` using the anonymous session proof.
-Only four slugs are supported: `agent-over-permission`, `sensitive-field-exposure`,
+The four policy slugs are: `agent-over-permission`, `sensitive-field-exposure`,
 `cross-tenant-attempt`, and `policy-regression` (S01, S02, S05, S06).
 The server uses the proof-derived workspace, reserves one action under the
 session row lock, and evaluates the registered synthetic fixture within
@@ -110,6 +109,10 @@ workspace or fixture content, actual customer data, operator authority,
 policy mutation, persisted scenario state or external calls are involved.
 Unknown slugs return 404 after syntactic proof validation; invalid, expired,
 revoked or exhausted proofs cannot run an action. The existing global
-request limiter and database caps apply. This is not public deployment or
-an end-to-end demo of all six scenarios; order scenarios, trace integration,
-UI, retention and hosting acceptance remain.
+request limiter and database caps apply. The two additional registered slugs are `duplicate-order` (S03) and
+`payment-outage` (S04). They run a bounded, isolated synthetic order fixture
+through the actual order model under the same transactional action fence.
+The response labels its evidence `synthetic-fixture`: it is not an observed
+production or persisted order history. No payment service, broker, or actual
+customer order is contacted. Trace integration, populated workspace lifecycle,
+UI, browser and hosting acceptance remain. This is not public deployment.
