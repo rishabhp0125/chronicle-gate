@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {OperatorClient,operatorDraft,operatorOrigin,parseReview} from '../src/operator.ts';
+import {OperatorClient,operatorDraft,operatorOrigin,parseLineage,parseReview} from '../src/operator.ts';
 import {newRule} from '../src/policyDraft.ts';
 const workspace='11111111-1111-4111-8111-111111111111';
 const versionId='22222222-2222-4222-8222-222222222222';
@@ -58,4 +58,72 @@ test('failed revoke and expired session erase local authorization; errors do not
   await assert.rejects(c.save(draft,signal),/expired/);
   await c.start(proof,signal);
   now=600_000;await assert.rejects(c.save(draft,signal),/expired/);
+});
+
+const lineageEdge={edgeId:workspace,sourceId:versionId,sourceKind:'Transformation',
+  targetId:reviewId,targetKind:'DerivedOutput',relation:'Derives',confidence:'Observed',evidenceEventId:reviewId};
+const neighborhood={root:{nodeId:reviewId,kind:'DerivedOutput'},neighbors:[lineageEdge],truncated:false};
+
+test('lineage parser checks expected root, one-hop edges, evidence and bounds',()=>{
+  assert.deepEqual(parseLineage(neighborhood,reviewId),neighborhood);
+  assert.deepEqual(parseLineage({...neighborhood,neighbors:[]},reviewId).neighbors,[]);
+  const inferred={...lineageEdge,confidence:'Inferred',evidenceEventId:null};
+  assert.deepEqual(parseLineage({...neighborhood,neighbors:[inferred]},reviewId).neighbors,[inferred]);
+  for(const edge of [{...lineageEdge,rawValue:'must not render'},{...lineageEdge,confidence:'Inferred'},
+    {...lineageEdge,evidenceEventId:null},{...lineageEdge,sourceKind:'Internal'},
+    {...lineageEdge,targetKind:'Field'},{...lineageEdge,targetId:workspace},{...lineageEdge,sourceId:reviewId}]){
+    assert.throws(()=>parseLineage({...neighborhood,neighbors:[edge]},reviewId),/Unexpected operator response/);
+  }
+  for(const invalid of [{...neighborhood,neighbors:[lineageEdge,lineageEdge]},
+    {...neighborhood,neighbors:Array(129).fill(lineageEdge)},{...neighborhood,truncated:true}]){
+    assert.throws(()=>parseLineage(invalid,reviewId),/Unexpected operator response/);
+  }
+  assert.throws(()=>parseLineage(neighborhood,versionId),/Unexpected operator response/);
+  const neighbors=Array.from({length:128},(_,i)=>({...lineageEdge,edgeId:workspace.slice(0,-4)+i.toString(16).padStart(4,'0')}));
+  assert.equal(parseLineage({...neighborhood,neighbors,truncated:true},reviewId).truncated,true);
+});
+
+test('customer read discards the projection and follows the validated root on a fixed GET route',async()=>{
+  const signal=new AbortController().signal;
+  const calls:string[]=[];
+  let discarded=false;
+  const request:typeof fetch=async(input,init)=>{
+    calls.push(String(input));
+    if(calls.length===1)return Response.json({accessToken:token,expiresAt:new Date(600_000).toISOString()},{status:201});
+    assert.equal(init?.method,'GET');assert.equal(init?.redirect,'error');assert.equal(init?.credentials,'omit');
+    assert.equal(init?.cache,'no-store');assert.equal(init?.referrerPolicy,'no-referrer');assert.equal(init?.signal,signal);
+    assert.equal(init?.body,undefined);
+    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+token);
+    return calls.length===2
+      ? new Response(new ReadableStream({cancel(){discarded=true;}}),{headers:{'cg-lineage-root-id':reviewId}})
+      : Response.json(neighborhood);
+  };
+  const c=new OperatorClient('https://api.invalid',workspace,request,()=>0);
+  await c.start(proof,signal);
+  const root=await c.customerLineageRoot(signal);
+  assert.equal(root,reviewId);
+  assert.equal(discarded,true);
+  assert.deepEqual(await c.lineage(root,signal),neighborhood);
+  await assert.rejects(c.lineage('../customer',signal),/valid lineage node UUID/);
+  assert.deepEqual(calls.map(url=>new URL(url).pathname),
+    ['session','customer','lineage/'+reviewId].map(path=>'/api/workspaces/'+workspace+'/demo/'+path));
+});
+
+test('lineage rejects a missing or malformed customer root, opaque failures and oversized bodies',async()=>{
+  const signal=new AbortController().signal;
+  let next:Response;
+  const request:typeof fetch=async(input)=>String(input).endsWith('/session')
+    ? Response.json({accessToken:token,expiresAt:new Date(600_000).toISOString()},{status:201}) : next;
+  const c=new OperatorClient('https://api.invalid',workspace,request,()=>0);
+  await c.start(proof,signal);
+  next=new Response('sensitive customer projection');
+  await assert.rejects(c.customerLineageRoot(signal),/Customer lineage is unavailable/);
+  next=new Response('sensitive customer projection',{headers:{'cg-lineage-root-id':'../../private'}});
+  await assert.rejects(c.customerLineageRoot(signal),/Unexpected operator response/);
+  next=new Response('sensitive gateway detail',{status:404});
+  await assert.rejects(c.lineage(reviewId,signal),{message:'Lineage node unavailable.'});
+  next=new Response(' '.repeat(65_536)+JSON.stringify(neighborhood));
+  await assert.rejects(c.lineage(reviewId,signal),/Unexpected operator response/);
+  c.forget();
+  await assert.rejects(c.lineage(reviewId,signal),/session expired/);
 });

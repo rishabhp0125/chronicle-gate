@@ -112,3 +112,11 @@ code { background: #e6ebf4; border-radius: 5px; color: #284575; padding: 4px 8px
 .operator-metrics dd { font-size:18px; }
 .operator-review label { display:block; margin:12px 0; }
 @media(max-width:720px) { .operator-form { grid-template-columns:1fr; } .operator-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+
+.lineage-edges { overflow-x:auto; }
+.lineage-edges table { width:100%; border-collapse:collapse; text-align:left; font-size:13px; }
+.lineage-edges caption { text-align:left; font-weight:650; padding:8px; }
+.lineage-edges th,.lineage-edges td { padding:8px; border-top:1px solid var(--border); vertical-align:top; }
+.lineage-edges .lineage-node { text-align:left; padding:4px 8px; }
+.lineage code { overflow-wrap:anywhere; }
+.lineage-node code { display:block; }

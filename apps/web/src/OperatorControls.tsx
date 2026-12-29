@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { type PolicyDraft, formatDraft } from './policyDraft.ts';
-import { OperatorClient, OperatorGatewayError, operatorDraft, operatorOrigin, type PolicyReview } from './operator.ts';
+import { OperatorClient, OperatorGatewayError, operatorDraft, operatorOrigin, type PolicyReview, type LineageNeighborhood } from './operator.ts';
+import { LineageControls } from './LineageControls.tsx';
 
 type Saved = {key:string; versionId:string};
 const flag=import.meta.env.VITE_ENABLE_PRIVATE_OPERATOR==='true';
@@ -15,6 +16,8 @@ export function OperatorControls({draft,dirty}:{draft:PolicyDraft;dirty:boolean}
   const [saved,setSaved]=useState<Saved|null>(null);
   const [review,setReview]=useState<PolicyReview|null>(null);
   const [confirmed,setConfirmed]=useState(false);
+  const [lineage,setLineage]=useState<LineageNeighborhood|null>(null);
+  const [nodeId,setNodeId]=useState('');
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState('');
   const [failure,setFailure]=useState(false);
@@ -28,7 +31,7 @@ export function OperatorControls({draft,dirty}:{draft:PolicyDraft;dirty:boolean}
   if(!dirty){try{operatorDraft(draft);}catch(e){validation=e instanceof Error?e.message:'Invalid operator draft.';}}
   function clear(){
     client.current?.forget();client.current=null;
-    setExpires(null);setSaved(null);setReview(null);setConfirmed(false);
+    setExpires(null);setSaved(null);setReview(null);setConfirmed(false);setLineage(null);setNodeId('');
   }
   useEffect(()=>{
     if(expires===null)return;
@@ -83,6 +86,14 @@ export function OperatorControls({draft,dirty}:{draft:PolicyDraft;dirty:boolean}
     await active.activate(id,signal);
     setMessage('Server confirmed reviewed policy activation.');
   },true);
+  const inspectLineage=(requestedNode?:string)=>void run(async signal=>{
+    const active=client.current;if(!active)return;
+    setLineage(null);
+    const root=requestedNode??await active.customerLineageRoot(signal);
+    const neighborhood=await active.lineage(root,signal);
+    if(signal.aborted||client.current!==active)return;
+    setNodeId(neighborhood.root.nodeId);setLineage(neighborhood);setMessage('Lineage loaded.');
+  });
   const logout=()=>void run(async signal=>{
     const active=client.current;if(!active)return;
     try{await active.revoke(signal);setMessage('Server confirmed session revocation.');}
@@ -116,6 +127,8 @@ export function OperatorControls({draft,dirty}:{draft:PolicyDraft;dirty:boolean}
         <label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed these synthetic results and intend to activate this exact version.</label>
         <button type="button" disabled={busy||!confirmed} onClick={activate}>Activate reviewed version</button>
       </div>}
+      <LineageControls busy={busy} graph={lineage} nodeId={nodeId} onNodeId={setNodeId}
+        onOpen={inspectLineage} onCustomer={()=>inspectLineage()}/>
     </>}
     {message&&<p className={failure?'policy-validation':'policy-help'} role={failure?'alert':'status'}>{message}</p>}
   </section>;

@@ -54,3 +54,23 @@ readiness claim. Local Node tests cover strict origin, request route/header/body
 contracts, review validation, expiry and revocation. Actual gateway HTTP/PG tests
 remain the backend security evidence; browser E2E and secure hosted integration
 are still pending.
+
+## Private operator lineage (CG-10a)
+
+Start a private operator session using the HTTPS setup above. The configured
+workspace needs customer lineage capture and lineage reads enabled. The current
+human session needs the separate `demo:lineage:read` grant. To open lineage from
+the customer action, the session also needs customer read permission and an
+active policy allowing the synthetic projection.
+
+Use **Read customer and open lineage** to make an audited synthetic customer
+read. The console uses the opaque `cg-lineage-root-id` response header and
+discards the customer response body. With separate HTTPS origins, configure the
+gateway or reverse proxy to expose that header to the verified frontend origin.
+Use **Open node** with a known node UUID to inspect lineage directly.
+
+The console shows a bounded, one-hop view with incoming and outgoing edges,
+relation, observed or inferred confidence, and available evidence event IDs.
+Select an adjacent node to navigate one hop at a time. The view flags truncation
+and distinguishes an empty neighborhood from an unavailable node. Lineage
+stays in the current session and clears on expiry and sign-out.

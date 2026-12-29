@@ -52,11 +52,77 @@ export function parseReview(value: unknown, expectedVersion: string): PolicyRevi
     throw new Error('Unexpected operator response.');
   return {reviewId,versionId,generation,cases,baselineAllowed,candidateAllowed,changed};
 }
+const lineageKinds = ['Source','Dataset','LogicalRecord','Field','Transformation','Destination','DerivedOutput'] as const;
+const lineageRelations = ['Contains','Reads','Transforms','Writes','Derives'] as const;
+const lineageLimit = 128;
+const lineageByteLimit = 65_536;
+type LineageKind = typeof lineageKinds[number];
+type LineageRelation = typeof lineageRelations[number];
+type LineageNode = {nodeId:string;kind:LineageKind};
+type LineageEdge = {
+  edgeId:string;sourceId:string;sourceKind:LineageKind;targetId:string;targetKind:LineageKind;
+  relation:LineageRelation;confidence:'Observed'|'Inferred';evidenceEventId:string|null;
+};
+export type LineageNeighborhood = {root:LineageNode;neighbors:LineageEdge[];truncated:boolean};
+
+function member<T extends string>(values:readonly T[],value:unknown):value is T {
+  return values.some(item=>item===value);
+}
+export function parseLineage(value:unknown,expectedNode:string):LineageNeighborhood {
+  const {root,neighbors,truncated}=object(value,['root','neighbors','truncated']);
+  const {nodeId,kind}=object(root,['nodeId','kind']);
+  if(!id(nodeId)||nodeId.toLowerCase()!==expectedNode.toLowerCase()||!member(lineageKinds,kind)||
+      !Array.isArray(neighbors)||neighbors.length>lineageLimit||typeof truncated!=='boolean'||
+      (truncated&&neighbors.length!==lineageLimit))
+    throw new Error('Unexpected operator response.');
+  const rootId=nodeId.toLowerCase();
+  const kinds=new Map<string,LineageKind>([[rootId,kind]]);
+  const edgeIds=new Set<string>();
+  const edges=neighbors.map((value):LineageEdge=>{
+    const {edgeId,sourceId,sourceKind,targetId,targetKind,relation,confidence,evidenceEventId}=
+      object(value,['edgeId','sourceId','sourceKind','targetId','targetKind','relation','confidence','evidenceEventId']);
+    if(!id(edgeId)||!id(sourceId)||!id(targetId)||!member(lineageKinds,sourceKind)||
+        !member(lineageKinds,targetKind)||!member(lineageRelations,relation)||
+        (confidence!=='Observed'&&confidence!=='Inferred')||
+        (confidence==='Observed'?!id(evidenceEventId):evidenceEventId!==null))
+      throw new Error('Unexpected operator response.');
+    const edge=edgeId.toLowerCase(),source=sourceId.toLowerCase(),target=targetId.toLowerCase();
+    if(source===target||(source!==rootId&&target!==rootId)||edgeIds.has(edge)||
+        (kinds.has(source)&&kinds.get(source)!==sourceKind)||(kinds.has(target)&&kinds.get(target)!==targetKind))
+      throw new Error('Unexpected operator response.');
+    edgeIds.add(edge);kinds.set(source,sourceKind);kinds.set(target,targetKind);
+    return {edgeId:edge,sourceId:source,sourceKind,targetId:target,targetKind,relation,confidence,
+      evidenceEventId:typeof evidenceEventId==='string'?evidenceEventId.toLowerCase():null};
+  });
+  return {root:{nodeId:rootId,kind},neighbors:edges,truncated};
+}
+
+async function readLineageBody(response:Response):Promise<unknown> {
+  const reader=response.body?.getReader();
+  if(!reader)throw new Error('Unexpected operator response.');
+  const decoder=new TextDecoder('utf-8',{fatal:true});
+  let size=0,body='';
+  try{
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>lineageByteLimit)throw new Error('Response limit exceeded.');
+      body+=decoder.decode(value,{stream:true});
+    }
+    return JSON.parse(body+decoder.decode()) as unknown;
+  }catch{
+    void reader.cancel().catch(()=>{});
+    throw new Error('Unexpected operator response.');
+  }finally{reader.releaseLock();}
+}
+
 export class OperatorGatewayError extends Error {
   readonly status: number;
   constructor(status: number) {
     super(status===401||status===403?'Operator authorization denied.':
       status===409?'The review or draft is stale or unavailable. Review again.':
+      status===404?'Lineage node unavailable.':
       status===429?'Operator request limit reached. Try later.':'Operator gateway did not accept the request.');
     this.status=status;
   }
@@ -75,6 +141,38 @@ export class OperatorClient {
     this.#clock=clock;
   }
   forget(){this.#token='';this.#expiry=0;}
+  async #get(path:string,signal:AbortSignal):Promise<Response>{
+    const authorization=this.#bearer();
+    let response:Response;
+    try{
+      response=await this.#request(this.#prefix+path,{
+        method:'GET',headers:{Accept:'application/json',Authorization:authorization},
+        credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal,
+      });
+    }catch{throw new Error('Operator request could not be confirmed.');}
+    if(signal.aborted||response.status!==200){
+      void response.body?.cancel().catch(()=>{});
+      if(signal.aborted)throw new Error('Operator request could not be confirmed.');
+      throw new OperatorGatewayError(response.status);
+    }
+    return response;
+  }
+  async customerLineageRoot(signal:AbortSignal):Promise<string>{
+    const response=await this.#get('customer',signal);
+    void response.body?.cancel().catch(()=>{});
+    const root=response.headers.get('cg-lineage-root-id');
+    if(root===null)throw new Error('Customer lineage is unavailable. Confirm capture and header visibility.');
+    if(!id(root))throw new Error('Unexpected operator response.');
+    return root.toLowerCase();
+  }
+  async lineage(nodeId:string,signal:AbortSignal):Promise<LineageNeighborhood>{
+    if(!id(nodeId))throw new Error('Enter a valid lineage node UUID.');
+    const root=nodeId.toLowerCase();
+    const response=await this.#get('lineage/'+root,signal);
+    const value=await readLineageBody(response);
+    if(signal.aborted)throw new Error('Operator request could not be confirmed.');
+    return parseLineage(value,root);
+  }
   async #post(path:'session'|'session/revoke'|'policy/drafts'|'policy/simulate'|'policy/activate',
       authorization:string, expected:number, signal:AbortSignal, body?:object):Promise<unknown>{
     let response:Response;
