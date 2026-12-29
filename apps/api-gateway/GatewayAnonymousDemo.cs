@@ -4,6 +4,7 @@ using ChronicleGate.Replay;
 using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace ChronicleGate.Gateway;
 
@@ -103,10 +104,15 @@ public sealed class GatewayAnonymousDemo : IDisposable
                 // Pure fixture evaluation under the same transaction as the reserved action.
                 // No actual policies or customer records are read or changed.
                 var runId = Guid.NewGuid();
-                object outcome = scenario is { } policy
-                    ? new SyntheticPolicyScenarios(authorized.WorkspaceId).Run(runId, policy)
-                    : RegisteredAnonymousOrderScenarios.Run(authorized.WorkspaceId, runId, slug);
-                var json = JsonSerializer.Serialize(outcome,outcome.GetType(),FixtureJson);
+                var (outcome,trace) = AnonymousExecutionTrace.Observe(
+                    scenario is not null ? "policy-fixture" : "order-fixture",
+                    () => scenario is { } policy
+                        ? (object)new SyntheticPolicyScenarios(authorized.WorkspaceId).Run(runId, policy)
+                        : RegisteredAnonymousOrderScenarios.Run(authorized.WorkspaceId, runId, slug));
+                var result = JsonSerializer.SerializeToNode(outcome,outcome.GetType(),FixtureJson) as JsonObject
+                    ?? throw new InvalidOperationException("Registered outcome must be an object.");
+                result.Add("executionTrace",JsonSerializer.SerializeToNode(trace,FixtureJson));
+                var json = result.ToJsonString(FixtureJson);
                 await sessions.RecordRunAsync(transaction,authorized,runId,json,deadline.Token);
                 await transaction.CommitAsync(deadline.Token);
                 return Results.Content(json,"application/json");

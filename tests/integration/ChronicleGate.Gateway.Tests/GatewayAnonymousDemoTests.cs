@@ -160,9 +160,12 @@ public sealed class GatewayAnonymousDemoTests
         using var body = await Run("payment-outage",proof,new StringContent("{}"));
         Assert.Equal(HttpStatusCode.BadRequest,body.StatusCode);
         var savedIds = new List<Guid>();
+        var traceIds = new HashSet<string>();
+        var correlationIds = new HashSet<Guid>();
+        const string spoofedTrace = "11111111111111111111111111111111";
         foreach (var slug in new[]{"agent-over-permission","sensitive-field-exposure","cross-tenant-attempt","policy-regression","duplicate-order","payment-outage"})
         {
-            using var response = await Run(slug,proof);
+            using var response = await Run(slug,proof,header:"traceparent",value:$"00-{spoofedTrace}-2222222222222222-01");
             Assert.Equal(HttpStatusCode.OK,response.StatusCode);
             Assert.True(response.Headers.CacheControl?.NoStore);
             var json = await response.Content.ReadAsStringAsync();
@@ -172,6 +175,32 @@ public sealed class GatewayAnonymousDemoTests
             var runId = outcome.RootElement.GetProperty("runId").GetGuid();
             Assert.NotEqual(Guid.Empty,runId);
             savedIds.Add(runId);
+            var trace=outcome.RootElement.GetProperty("executionTrace");
+            Assert.Equal("observed-in-process",trace.GetProperty("evidence").GetString());
+            var traceId=trace.GetProperty("traceId").GetString()!;
+            Assert.Matches("^[0-9a-f]{32}$",traceId);
+            Assert.NotEqual(spoofedTrace,traceId);
+            Assert.True(traceIds.Add(traceId));
+            Assert.True(correlationIds.Add(trace.GetProperty("correlationId").GetGuid()));
+            var spans=trace.GetProperty("spans");
+            Assert.Equal(2,spans.GetArrayLength());
+            var root=spans[0];
+            var fixture=spans[1];
+            Assert.Equal("registered-scenario",root.GetProperty("name").GetString());
+            Assert.Equal(slug is "duplicate-order" or "payment-outage" ? "order-fixture" : "policy-fixture",
+                fixture.GetProperty("name").GetString());
+            Assert.Equal(JsonValueKind.Null,root.GetProperty("parentSpanId").ValueKind);
+            Assert.Equal(JsonValueKind.Null,root.GetProperty("causationId").ValueKind);
+            var rootSpan=root.GetProperty("spanId").GetString()!;
+            var childSpan=fixture.GetProperty("spanId").GetString()!;
+            Assert.Matches("^[0-9a-f]{16}$",rootSpan);
+            Assert.Matches("^[0-9a-f]{16}$",childSpan);
+            Assert.NotEqual(rootSpan,childSpan);
+            Assert.Equal(rootSpan,fixture.GetProperty("parentSpanId").GetString());
+            Assert.Equal(root.GetProperty("eventId").GetGuid(),fixture.GetProperty("causationId").GetGuid());
+            Assert.NotEqual(root.GetProperty("eventId").GetGuid(),fixture.GetProperty("eventId").GetGuid());
+            Assert.InRange(fixture.GetProperty("elapsedMicroseconds").GetInt64(),0L,
+                root.GetProperty("elapsedMicroseconds").GetInt64());
             using var saved = await ReadRun(runId,proof);
             Assert.Equal(HttpStatusCode.OK,saved.StatusCode);
             Assert.True(saved.Headers.CacheControl?.NoStore);

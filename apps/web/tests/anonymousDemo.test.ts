@@ -199,6 +199,18 @@ const orderResult = {
   checks: [{ name: 'inventory-consumed-once', passed: true }],
   passed: true,
 };
+const rootSpan = {
+  name: 'registered-scenario', spanId: '0123456789abcdef', parentSpanId: null,
+  eventId: 'bc9af265-0db0-4957-8c78-85a0ebcd79ae', causationId: null, elapsedMicroseconds: 120,
+};
+const policySpan = {
+  name: 'policy-fixture', spanId: 'fedcba9876543210', parentSpanId: rootSpan.spanId,
+  eventId: '43c5cda2-aae8-4828-98f5-2e9e3143e7b7', causationId: rootSpan.eventId, elapsedMicroseconds: 82,
+};
+const executionTrace = {
+  evidence: 'observed-in-process', traceId: '0123456789abcdef0123456789abcdef',
+  correlationId: 'b739094d-5303-4fb9-a83b-d8cbf71680df', spans: [rootSpan, policySpan],
+};
 
 test('runs the six registered scenario routes with header-only proof and returns bounded display data', async () => {
   const cases = [
@@ -284,6 +296,89 @@ test('rejects invalid run routes and a saved result with a different ID, scenari
   for (const [, code] of cases) {
     await assert.rejects(client.verifySavedRun(displayed, signal()), hasCode(code));
   }
+});
+
+test('parses and verifies bounded trace evidence for policy and order fixtures without retaining extra data', async () => {
+  const cases = [
+    ['cross-tenant-attempt', policyResult, policySpan],
+    ['duplicate-order', orderResult, { ...policySpan, name: 'order-fixture', elapsedMicroseconds: 0 }],
+  ] as const;
+  for (const [slug, payload, fixture] of cases) {
+    const trace = { ...executionTrace, spans: [rootSpan, fixture] };
+    const { client } = mockClient(
+      Response.json(issued, { status: 201 }),
+      Response.json({ ...payload, executionTrace: { ...trace, spans: [{ ...rootSpan, secret }, fixture], secret } }),
+      Response.json({ ...payload, executionTrace: {
+        ...Object.fromEntries(Object.entries(trace).reverse()),
+        spans: trace.spans.map(span => Object.fromEntries(Object.entries(span).reverse())),
+      } }),
+    );
+    await client.start(signal());
+    const displayed = await client.runScenario(slug, signal());
+    assert.deepEqual(displayed.executionTrace, trace);
+    assert.equal(JSON.stringify(displayed).includes(secret), false);
+    await client.verifySavedRun(displayed, signal());
+  }
+});
+
+test('rejects malformed present traces and invalid fixture relationships', async () => {
+  const invalidTraces = [
+    null,
+    { ...executionTrace, evidence: 'distributed' },
+    { ...executionTrace, traceId: '0'.repeat(32) },
+    { ...executionTrace, traceId: executionTrace.traceId.toUpperCase() },
+    { ...executionTrace, correlationId: 'invalid' },
+    { ...executionTrace, spans: [rootSpan] },
+    { ...executionTrace, spans: [policySpan, rootSpan] },
+    ...[
+      { ...rootSpan, spanId: '0123456789abcde\n' },
+      { ...rootSpan, parentSpanId: policySpan.spanId },
+      { ...rootSpan, causationId: policySpan.eventId },
+      { ...rootSpan, elapsedMicroseconds: -1 },
+    ].map(root => ({ ...executionTrace, spans: [root, policySpan] })),
+    ...[
+      { ...policySpan, name: 'order-fixture' },
+      { ...policySpan, spanId: '0'.repeat(16) },
+      { ...policySpan, spanId: rootSpan.spanId },
+      { ...policySpan, parentSpanId: policySpan.spanId },
+      { ...policySpan, eventId: rootSpan.eventId.toUpperCase() },
+      { ...policySpan, causationId: policySpan.eventId },
+      { ...policySpan, elapsedMicroseconds: 1.5 },
+      { ...policySpan, elapsedMicroseconds: Number.MAX_SAFE_INTEGER + 1 },
+      { ...policySpan, elapsedMicroseconds: rootSpan.elapsedMicroseconds + 1 },
+    ].map(fixture => ({ ...executionTrace, spans: [rootSpan, fixture] })),
+  ];
+  const { client } = mockClient(
+    Response.json(issued, { status: 201 }),
+    ...invalidTraces.map(trace => Response.json({ ...policyResult, executionTrace: trace })),
+  );
+  await client.start(signal());
+  for (const trace of invalidTraces) {
+    await assert.rejects(client.runScenario('cross-tenant-attempt', signal()), hasCode('invalid-scenario'), JSON.stringify(trace));
+  }
+});
+
+test('verifies legacy runs without trace evidence and rejects added, missing, changed, or malformed saved traces', async () => {
+  const tracedResult = { ...policyResult, executionTrace };
+  const { client } = mockClient(
+    Response.json(issued, { status: 201 }),
+    Response.json(policyResult), Response.json(policyResult), Response.json(tracedResult),
+    Response.json(tracedResult), Response.json(policyResult),
+    Response.json({ ...policyResult, executionTrace: { ...executionTrace, spans: [rootSpan, {
+      ...policySpan, elapsedMicroseconds: policySpan.elapsedMicroseconds - 1,
+    }] } }),
+    Response.json({ ...policyResult, executionTrace: null }),
+  );
+  await client.start(signal());
+  const legacy = await client.runScenario('cross-tenant-attempt', signal());
+  assert.equal(Object.hasOwn(legacy, 'executionTrace'), false);
+  await client.verifySavedRun(legacy, signal());
+  await assert.rejects(client.verifySavedRun(legacy, signal()), hasCode('run-mismatch'));
+
+  const traced = await client.runScenario('cross-tenant-attempt', signal());
+  await assert.rejects(client.verifySavedRun(traced, signal()), hasCode('run-mismatch'));
+  await assert.rejects(client.verifySavedRun(traced, signal()), hasCode('run-mismatch'));
+  await assert.rejects(client.verifySavedRun(traced, signal()), hasCode('invalid-scenario'));
 });
 
 test('handles saved run HTTP failures privately and clears proof when the gateway denies authorization', async () => {

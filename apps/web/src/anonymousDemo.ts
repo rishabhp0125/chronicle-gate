@@ -37,11 +37,28 @@ type OrderObservation = {
 
 type ScenarioChecks = { name: string; passed: boolean }[];
 
+type DemoExecutionSpan = {
+  name: 'registered-scenario' | 'policy-fixture' | 'order-fixture';
+  spanId: string;
+  parentSpanId: string | null;
+  eventId: string;
+  causationId: string | null;
+  elapsedMicroseconds: number;
+};
+
+type DemoExecutionTrace = {
+  evidence: 'observed-in-process';
+  traceId: string;
+  correlationId: string;
+  spans: [DemoExecutionSpan, DemoExecutionSpan];
+};
+
 export type DemoScenarioResult = {
   runId: string;
   scenario: DemoScenarioSlug;
   checks: ScenarioChecks;
   passed: boolean;
+  executionTrace?: DemoExecutionTrace;
 } & (
   | { kind: 'policy'; observations: PolicyObservation[] }
   | { kind: 'order'; observations: OrderObservation[] }
@@ -171,6 +188,39 @@ function isNonnegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
+function isTraceIdentifier(value: unknown, length: 16 | 32): value is string {
+  return typeof value === 'string' && value.length === length && !/[^0-9a-f]/.test(value) && /[1-9a-f]/.test(value);
+}
+
+function parseExecutionSpan(value: unknown, expectedName: DemoExecutionSpan['name']): DemoExecutionSpan {
+  if (!isRecord(value)) throw new AnonymousDemoError('invalid-scenario');
+  const { name, spanId, parentSpanId, eventId, causationId, elapsedMicroseconds } = value;
+  if (name !== expectedName || !isTraceIdentifier(spanId, 16) || !isId(eventId) ||
+      (parentSpanId !== null && !isTraceIdentifier(parentSpanId, 16)) ||
+      (causationId !== null && !isId(causationId)) || !isNonnegativeInteger(elapsedMicroseconds)) {
+    throw new AnonymousDemoError('invalid-scenario');
+  }
+  return { name: expectedName, spanId, parentSpanId, eventId: eventId.toLowerCase(),
+    causationId: causationId?.toLowerCase() ?? null, elapsedMicroseconds };
+}
+
+function parseExecutionTrace(value: unknown, registered: DemoScenario): DemoExecutionTrace {
+  if (!isRecord(value)) throw new AnonymousDemoError('invalid-scenario');
+  const { evidence, traceId, correlationId, spans } = value;
+  if (evidence !== 'observed-in-process' || !isTraceIdentifier(traceId, 32) || !isId(correlationId) ||
+      !Array.isArray(spans) || spans.length !== 2) {
+    throw new AnonymousDemoError('invalid-scenario');
+  }
+  const root = parseExecutionSpan(spans[0], 'registered-scenario');
+  const fixture = parseExecutionSpan(spans[1], registered.policy === null ? 'order-fixture' : 'policy-fixture');
+  if (root.parentSpanId !== null || root.causationId !== null || fixture.parentSpanId !== root.spanId ||
+      fixture.causationId !== root.eventId || fixture.spanId === root.spanId || fixture.eventId === root.eventId ||
+      fixture.elapsedMicroseconds > root.elapsedMicroseconds) {
+    throw new AnonymousDemoError('invalid-scenario');
+  }
+  return { evidence, traceId, correlationId: correlationId.toLowerCase(), spans: [root, fixture] };
+}
+
 function parseOrderObservation(value: unknown): OrderObservation {
   if (!isRecord(value)) throw new AnonymousDemoError('invalid-scenario');
   const { step, state, consumedUnits, stockAfter, duplicateIgnored, faultApplied, skippedAfterTerminal } = value;
@@ -199,16 +249,19 @@ function parseScenario(data: Record<string, unknown>, registered: DemoScenario):
   if (passed !== parsedChecks.every(check => check.passed)) throw new AnonymousDemoError('invalid-scenario');
 
   const result = { runId, scenario: registered.slug, checks: parsedChecks, passed };
+  const trace = Object.hasOwn(data, 'executionTrace')
+    ? { executionTrace: parseExecutionTrace(data.executionTrace, registered) }
+    : {};
   if (registered.policy === null) {
     if (scenario !== registered.slug || evidence !== 'synthetic-fixture' || observations.length !== 3) {
       throw new AnonymousDemoError('invalid-scenario');
     }
-    return { ...result, kind: 'order', observations: observations.map(parseOrderObservation) };
+    return { ...result, ...trace, kind: 'order', observations: observations.map(parseOrderObservation) };
   }
   if (scenario !== registered.policy || observations.length < 1 || observations.length > 4) {
     throw new AnonymousDemoError('invalid-scenario');
   }
-  return { ...result, kind: 'policy', observations: observations.map(parsePolicyObservation) };
+  return { ...result, ...trace, kind: 'policy', observations: observations.map(parsePolicyObservation) };
 }
 
 export class AnonymousDemoClient {
@@ -305,7 +358,7 @@ export class AnonymousDemoClient {
     this.#expect(response, 200);
     const saved = parseScenario(await readPayload(response, 'invalid-scenario'), registered);
     this.#assertCurrentSession(session, signal);
-    // Both models come from parseScenario, which constructs fields in a fixed order.
+    // parseScenario constructs both models in a fixed order, including any execution trace.
     if (saved.runId !== displayed.runId || JSON.stringify(saved) !== JSON.stringify(displayed)) {
       throw new AnonymousDemoError('run-mismatch');
     }
