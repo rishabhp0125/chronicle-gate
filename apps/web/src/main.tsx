@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { fetchGatewayHealth, type GatewayHealth } from './gateway.ts';
 import './styles.css';
 import { PolicyEditor } from './PolicyEditor.tsx';
+import { AnonymousDemoControls } from './AnonymousDemoControls.tsx';
+import { anonymousDemoOrigin } from './anonymousDemo.ts';
 
 type Check =
   | { kind: 'loading' }
@@ -10,6 +12,9 @@ type Check =
   | { kind: 'error'; message: string };
 
 const gatewayOrigin = import.meta.env.VITE_GATEWAY_ORIGIN ?? '';
+const demoOrigin = anonymousDemoOrigin(
+  import.meta.env.VITE_ENABLE_ANONYMOUS_DEMO === 'true', window.location.origin,
+);
 
 function Console() {
   const [check, setCheck] = useState<Check>({ kind: 'loading' });
@@ -62,6 +67,7 @@ function Console() {
             <a href="#main" className="nav-item active" aria-current="page">
               <span aria-hidden="true" className="nav-icon">▦</span> Overview
             </a>
+            {demoOrigin && <a href="#anonymous-demo" className="nav-item"><span aria-hidden="true" className="nav-icon">◉</span> Demo session</a>}
             <a href="#policies" className="nav-item"><span aria-hidden="true" className="nav-icon">◇</span> Policies</a>
           </nav>
           <div className="rail-footer"><span className="small-dot" /> Early implementation</div>
@@ -107,10 +113,11 @@ function Console() {
                 <span>Process liveness only; dependency readiness is not checked.</span>
               </div>
             </section>
+            {demoOrigin && <AnonymousDemoControls origin={demoOrigin} />}
             <PolicyEditor />
             <div className="note">
               <h2>What is available now</h2>
-              <p>The overview checks process liveness only. Local policy drafts are available. Private operator policy actions require an explicitly enabled secure environment; no public demo is exposed.</p>
+              <p>The overview checks process liveness only. Local policy drafts are available. Private operator policy actions require an explicitly enabled secure environment.</p>
             </div>
           </div>
         </main>
