@@ -4,7 +4,7 @@ import {
   type DemoScenarioResult, type DemoScenarioSlug, type DemoScope,
 } from './anonymousDemo.ts';
 
-type Operation = 'start' | 'verify' | 'end' | DemoScenarioSlug;
+type Operation = 'start' | 'verify' | 'verify-run' | 'end' | DemoScenarioSlug;
 type Notice = { text: string; error?: boolean };
 
 const policyReasons = [
@@ -138,6 +138,12 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
           setScope(next);
           setNotice({ text: operation === 'start' ? 'Demo session started.' : 'The gateway confirmed the session is active.' });
         }
+      } else if (operation === 'verify-run') {
+        if (!result) return;
+        await client.verifySavedRun(result, signal);
+        if (request.current === controller) {
+          setNotice({ text: 'Saved run verified.' });
+        }
       } else {
         setResult(null);
         const next = await client.runScenario(operation, signal);
@@ -203,7 +209,14 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
                 </button>
               ))}
             </div>
-            {result && <ScenarioResult result={result} />}
+            {result && <>
+              <ScenarioResult result={result} />
+              <div className="anonymous-demo-actions">
+                <button type="button" disabled={pending !== null} onClick={() => void run('verify-run')}>
+                  {pending === 'verify-run' ? 'Verifying…' : 'Verify saved run'}
+                </button>
+              </div>
+            </>}
           </section>
         )}
       </div>

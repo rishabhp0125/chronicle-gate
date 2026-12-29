@@ -101,7 +101,15 @@ public sealed class AnonymousDemoSessions(NpgsqlDataSource source)
     // after expiration and complete removal of a known service-issued, empty workspace. Existing
     // unmarked sessions, renamed workspaces and all dependent data are retained and fail closed.
     // An admission lock keeps slot reuse and the rolling creation limit serialized.
-    public async Task<DemoRetentionResult> CleanupExpiredEmptyWorkspacesAsync(CancellationToken ct = default)
+    public Task<DemoRetentionResult> CleanupExpiredEmptyWorkspacesAsync(CancellationToken ct = default) =>
+        CleanupExpiredWorkspacesAsync(false,ct);
+
+    // Explicitly retire only the known service-owned bounded fixture run table. Other dependencies
+    // remain restrictive and roll back the complete candidate, including run rows.
+    public Task<DemoRetentionResult> CleanupExpiredManagedWorkspacesAsync(CancellationToken ct = default) =>
+        CleanupExpiredWorkspacesAsync(true,ct);
+
+    private async Task<DemoRetentionResult> CleanupExpiredWorkspacesAsync(bool retireRuns,CancellationToken ct)
     {
         await using var conn = await database.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
@@ -119,22 +127,22 @@ public sealed class AnonymousDemoSessions(NpgsqlDataSource source)
         // Reject any schema with cascading actions, deferred/unvalidated constraints, or custom
         // triggers/rules on these two tables; never attempt generic deletion of child records.
         await using (var tables = Command(tx,"""
-            LOCK TABLE chronicle_gate.anonymous_demo_sessions, chronicle_gate.workspaces IN ROW EXCLUSIVE MODE
+            LOCK TABLE chronicle_gate.anonymous_scenario_runs, chronicle_gate.anonymous_demo_sessions, chronicle_gate.workspaces IN ROW EXCLUSIVE MODE
             """))
             await tables.ExecuteNonQueryAsync(ct);
         await using (var unsafeSchema = Command(tx,"""
             SELECT EXISTS (
               SELECT 1 FROM pg_catalog.pg_constraint
               WHERE contype='f'
-                AND confrelid IN ('chronicle_gate.workspaces'::regclass,'chronicle_gate.anonymous_demo_sessions'::regclass)
+                AND confrelid IN ('chronicle_gate.workspaces'::regclass,'chronicle_gate.anonymous_demo_sessions'::regclass,'chronicle_gate.anonymous_scenario_runs'::regclass)
                 AND (confdeltype NOT IN ('a','r') OR condeferrable OR NOT convalidated)
               UNION ALL
               SELECT 1 FROM pg_catalog.pg_trigger
-              WHERE tgrelid IN ('chronicle_gate.workspaces'::regclass,'chronicle_gate.anonymous_demo_sessions'::regclass)
+              WHERE tgrelid IN ('chronicle_gate.workspaces'::regclass,'chronicle_gate.anonymous_demo_sessions'::regclass,'chronicle_gate.anonymous_scenario_runs'::regclass)
                 AND NOT tgisinternal
               UNION ALL
               SELECT 1 FROM pg_catalog.pg_rewrite
-              WHERE ev_class IN ('chronicle_gate.workspaces'::regclass,'chronicle_gate.anonymous_demo_sessions'::regclass)
+              WHERE ev_class IN ('chronicle_gate.workspaces'::regclass,'chronicle_gate.anonymous_demo_sessions'::regclass,'chronicle_gate.anonymous_scenario_runs'::regclass)
             )
             """))
             if (await unsafeSchema.ExecuteScalarAsync(ct) is not false)
@@ -166,6 +174,14 @@ public sealed class AnonymousDemoSessions(NpgsqlDataSource source)
             await tx.SaveAsync("retention_candidate",ct);
             try
             {
+                if (retireRuns)
+                {
+                    await using var runs = Command(tx,"""
+                        DELETE FROM chronicle_gate.anonymous_scenario_runs WHERE session_id=@s
+                        """);
+                    runs.Parameters.AddWithValue("s",candidate.Session);
+                    await runs.ExecuteNonQueryAsync(ct);
+                }
                 await using (var session = Command(tx,"""
                     DELETE FROM chronicle_gate.anonymous_demo_sessions
                     WHERE session_id=@s AND workspace_id=@w AND retention_managed
@@ -230,6 +246,47 @@ public sealed class AnonymousDemoSessions(NpgsqlDataSource source)
             """);
         update.Parameters.AddWithValue("s",sessionId);
         return await update.ExecuteNonQueryAsync(ct)==1 ? row.Scope : null;
+    }
+
+    // Only trusted server code calls this immediately after consuming an action in this transaction.
+    // The payload is the registered fixture's public outcome, never a request body.
+    public async Task RecordRunAsync(NpgsqlTransaction tx,DemoSessionScope scope,Guid runId,string payload,CancellationToken ct = default)
+    {
+        await using var insert = Command(tx,"""
+            INSERT INTO chronicle_gate.anonymous_scenario_runs(session_id,action_number,run_id,payload)
+            SELECT session_id,used_actions,@run,@payload FROM chronicle_gate.anonymous_demo_sessions
+            WHERE session_id=@s AND workspace_id=@w AND retention_managed
+                AND NOT revoked AND expires_at>clock_timestamp() AND used_actions BETWEEN 1 AND 32
+            """);
+        insert.Parameters.AddWithValue("s",scope.SessionId);
+        insert.Parameters.AddWithValue("w",scope.WorkspaceId);
+        insert.Parameters.AddWithValue("run",runId);
+        insert.Parameters.AddWithValue("payload",payload);
+        if (await insert.ExecuteNonQueryAsync(ct)!=1)
+            throw new InvalidOperationException("No active reserved scenario action.");
+    }
+
+    // Keep proof authorization and read in one transaction; revocation/cleanup cannot race a read.
+    // Missing and foreign run IDs are indistinguishable. No action allocation for a read.
+    public async Task<(bool Authorized,string? Payload)> ReadRunAsync(Guid sessionId,string? secret,Guid runId,
+        CancellationToken ct = default)
+    {
+        await using var conn = await database.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        var row = await VerifyAsync(tx,sessionId,secret,false,ct);
+        if (row is null) return (false,null);
+        await using var read = Command(tx,"""
+            SELECT r.payload FROM chronicle_gate.anonymous_scenario_runs r
+            JOIN chronicle_gate.anonymous_demo_sessions d USING(session_id)
+            WHERE r.session_id=@s AND r.run_id=@run AND d.retention_managed
+                AND NOT d.revoked AND d.expires_at>clock_timestamp()
+            """);
+        read.Parameters.AddWithValue("s",sessionId);
+        read.Parameters.AddWithValue("run",runId);
+        var payload = await read.ExecuteScalarAsync(ct) as string;
+        if (row.Scope.ExpiresAt<=await DatabaseNowAsync(tx,ct)) return (false,null);
+        await tx.CommitAsync(ct);
+        return (true,payload);
     }
 
     // Proof is required to revoke a current session; quota exhaustion cannot prevent revocation.
