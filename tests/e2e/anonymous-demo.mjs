@@ -155,7 +155,7 @@ async function runScenario(page, fixture) {
   await assertNoDisplayedProof(page);
   const result = controls(page).getByRole('region', { name: fixture.label + ' results', exact: true });
   await result.getByText('All checks passed', { exact: true }).waitFor();
-  const runId = await result.locator('code').innerText();
+  const runId = await result.locator('p').filter({ hasText: /^Run ID / }).locator('code').innerText();
   check(idPattern.test(runId), 'The displayed scenario run ID must be a UUID.');
 
   const checks = await result.locator('ul').getByRole('listitem').allTextContents();
@@ -163,7 +163,7 @@ async function runScenario(page, fixture) {
         fixture.checks.every(name => checks.includes('Passed · ' + name)),
   'The displayed checks do not match the expected fixture outcomes.');
 
-  const step = result.locator('ol').getByRole('listitem').filter({
+  const step = result.locator(':scope > ol').getByRole('listitem').filter({
     has: page.getByText(fixture.step, { exact: true }),
   });
   for (const [label, expected] of Object.entries(fixture.fields)) {
