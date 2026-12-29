@@ -46,6 +46,10 @@
 !services/demo-sessions/**/*.cs
 !services/demo-sessions/*.cs
 !services/demo-sessions/*.csproj
+!demo/
+!demo/policy-scenarios/
+!demo/policy-scenarios/*.cs
+!demo/policy-scenarios/*.csproj
 **/obj/
 **/bin/
 **/.env

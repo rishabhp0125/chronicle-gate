@@ -10,6 +10,7 @@ COPY services/lineage-engine/ChronicleGate.Lineage.csproj services/lineage-engin
 COPY services/event-processor/ChronicleGate.EventProcessor.csproj services/event-processor/
 COPY packages/developer-sdk/ChronicleGate.DeveloperSdk.csproj packages/developer-sdk/
 COPY services/demo-sessions/ChronicleGate.DemoSessions.csproj services/demo-sessions/
+COPY demo/policy-scenarios/ChronicleGate.Demo.PolicyScenarios.csproj demo/policy-scenarios/
 COPY apps/api-gateway/ChronicleGate.Gateway.csproj apps/api-gateway/
 RUN dotnet restore apps/api-gateway/ChronicleGate.Gateway.csproj
 COPY packages/shared-contracts/ packages/shared-contracts/
@@ -21,6 +22,7 @@ COPY services/lineage-engine/ services/lineage-engine/
 COPY services/event-processor/ services/event-processor/
 COPY packages/developer-sdk/ packages/developer-sdk/
 COPY services/demo-sessions/ services/demo-sessions/
+COPY demo/policy-scenarios/ demo/policy-scenarios/
 COPY apps/api-gateway/ apps/api-gateway/
 RUN dotnet publish apps/api-gateway/ChronicleGate.Gateway.csproj -c Release --no-restore -o /app/publish /p:UseAppHost=false
 

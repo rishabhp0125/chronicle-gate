@@ -94,3 +94,22 @@ queue covers all three endpoints, in addition to DB admission caps; request
 handling has an eight-second deadline. The route does not authorize any
 synthetic action; future actions require the transactional action fence.
 No public service, migrations against hosting, or feature-complete claims.
+
+## Registered anonymous policy scenarios (CG-17e)
+
+With the same opt-in HTTPS boundary, POST an empty body to
+`/api/demo/anonymous/scenarios/{scenario}` using the anonymous session proof.
+Only four slugs are supported: `agent-over-permission`, `sensitive-field-exposure`,
+`cross-tenant-attempt`, and `policy-regression` (S01, S02, S05, S06).
+The server uses the proof-derived workspace, reserves one action under the
+session row lock, and evaluates the registered synthetic fixture within
+the same transaction. A failed transaction rolls back the action. A
+successful result contains the fixture run ID, synthetic observations,
+field names (not values), named checks and pass status. No client-supplied
+workspace or fixture content, actual customer data, operator authority,
+policy mutation, persisted scenario state or external calls are involved.
+Unknown slugs return 404 after syntactic proof validation; invalid, expired,
+revoked or exhausted proofs cannot run an action. The existing global
+request limiter and database caps apply. This is not public deployment or
+an end-to-end demo of all six scenarios; order scenarios, trace integration,
+UI, retention and hosting acceptance remain.
