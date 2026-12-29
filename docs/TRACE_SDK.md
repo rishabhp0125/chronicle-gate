@@ -11,5 +11,6 @@ reference IDs, duplicate/comma-joined headers, and malformed flags fail validati
 Trace headers are not authorization or proof of causality. The caller must
 authenticate the sender, enforce workspace scope and verify referenced events.
 Do not forward arbitrary baggage, tracestate, user data or credentials.
-The SDK is not wired to gateway, broker or audit ingestion yet; no distributed
-trace acceptance claim. Tests: `dotnet test tests/unit/ChronicleGate.DeveloperSdk.Tests -c Release`.
+The anonymous gateway uses the SDK for its actual, bounded in-process scenario
+call boundaries (see [demo sessions](DEMO_SESSIONS.md)). Broker and audit
+propagation are not yet wired; no distributed trace acceptance claim. Tests: `dotnet test tests/unit/ChronicleGate.DeveloperSdk.Tests -c Release`.

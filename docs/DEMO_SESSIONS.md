@@ -161,3 +161,24 @@ keys or custom triggers/rules on any of the three tables abort. No automatic
 maintenance or public delete route is introduced. Empty-only maintenance still
 retains any runs. Broader instrumented trace lifecycle, automated maintenance and
 production hosting remain pending.
+
+## Observed in-process execution trace (CG-07/09)
+
+New runs capture two actual call boundaries after session authorization: the
+registered scenario dispatcher and the invoked policy or order fixture. The
+trusted SDK generates independent trace, span and correlation IDs; the
+child's parent and causation references link to the actual root entry.
+Elapsed microseconds are measured with a monotonic clock around those calls,
+not estimated from modeled steps. The root excludes authentication, network
+and database commit time. Incoming trace headers, baggage, credentials and
+customer values are not captured.
+
+The outcome's bounded JSON includes an executionTrace object with evidence
+"observed-in-process", stored atomically with the existing run. The same scoped
+GET retrieves it; no new permission, table, or retention mechanism. Older runs
+without that object remain readable but cannot claim trace evidence. The UI
+validates the parent/child shape and saved verification compares the trace too.
+This is actual local instrumentation of a synthetic execution, not an
+observed distributed network trace, field lineage, production transaction or
+a latency benchmark. Broker/SDK propagation, deeper observed lineage and
+release acceptance remain outstanding.

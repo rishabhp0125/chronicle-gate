@@ -12,6 +12,37 @@ const policyReasons = [
   'No visible fields', 'Allowed',
 ];
 
+function ExecutionTrace({ trace }: { trace: DemoScenarioResult['executionTrace'] }) {
+  return (
+    <section aria-labelledby="anonymous-demo-execution-trace-heading">
+      <h5 id="anonymous-demo-execution-trace-heading">Observed in-process execution trace</h5>
+      {trace ? (
+        <>
+          <p>These spans measure a synthetic scenario within one gateway process. Distributed, network, and production traces and field-level lineage are outside this scope.</p>
+          <dl className="anonymous-demo-scope">
+            <div><dt>Trace ID</dt><dd><code>{trace.traceId}</code></dd></div>
+            <div><dt>Correlation ID</dt><dd><code>{trace.correlationId}</code></dd></div>
+          </dl>
+          <ol className="anonymous-demo-steps">
+            {trace.spans.map(span => (
+              <li key={span.spanId}>
+                <strong>{span.name}</strong>
+                <dl>
+                  <div><dt>Span ID</dt><dd><code>{span.spanId}</code></dd></div>
+                  <div><dt>Parent span ID</dt><dd>{span.parentSpanId ? <code>{span.parentSpanId}</code> : 'None (root span)'}</dd></div>
+                  <div><dt>Event ID</dt><dd><code>{span.eventId}</code></dd></div>
+                  <div><dt>Causation ID</dt><dd>{span.causationId ? <code>{span.causationId}</code> : 'None'}</dd></div>
+                  <div><dt>Measured duration</dt><dd>{span.elapsedMicroseconds} microseconds</dd></div>
+                </dl>
+              </li>
+            ))}
+          </ol>
+        </>
+      ) : <p>Execution trace unavailable for this run.</p>}
+    </section>
+  );
+}
+
 function ScenarioResult({ result }: { result: DemoScenarioResult }) {
   const label = demoScenarios.find(item => item.slug === result.scenario)?.label;
 
@@ -61,6 +92,7 @@ function ScenarioResult({ result }: { result: DemoScenarioResult }) {
           <li key={index}>{check.passed ? 'Passed' : 'Failed'} · {check.name}</li>
         ))}
       </ul>
+      <ExecutionTrace trace={result.executionTrace} />
     </section>
   );
 }
@@ -201,7 +233,7 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
         {scope && (
           <section className="anonymous-demo-scenarios" aria-labelledby="anonymous-demo-scenarios-heading">
             <h3 id="anonymous-demo-scenarios-heading">Synthetic scenarios</h3>
-            <p>Each run evaluates a predefined fixture. The results show modeled behavior rather than observed traces or order history.</p>
+            <p>Each run evaluates a predefined fixture. Modeled steps describe synthetic behavior. When available, the execution trace measures the fixture run inside the gateway.</p>
             <div className="anonymous-demo-actions">
               {demoScenarios.map(({ slug, label }) => (
                 <button type="button" key={slug} disabled={pending !== null} onClick={() => void run(slug)}>

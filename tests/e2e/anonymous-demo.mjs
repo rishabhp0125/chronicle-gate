@@ -170,6 +170,9 @@ async function runScenario(page, fixture) {
     const field = step.locator('dl > div').filter({ has: page.getByText(label, { exact: true }) });
     check(await field.locator('dd').innerText() === expected, `Unexpected modeled value for ${label}.`);
   }
+  const trace = page.getByRole('region', { name: 'Observed in-process execution trace', exact: true });
+  await trace.getByText('registered-scenario', { exact: true }).waitFor();
+  await trace.getByText(fixture.slug === 'duplicate-order' || fixture.slug === 'payment-outage' ? 'order-fixture' : 'policy-fixture', { exact: true }).waitFor();
   await clickAndWait(page, 'Verify saved run', 'GET', '/api/demo/anonymous/runs/' + runId, 200);
   await expectStatus(page, 'Saved run verified.');
   await assertNoDisplayedProof(page);
@@ -236,7 +239,7 @@ try {
   await controls(secondPage).getByRole('button', { name: 'Start demo session', exact: true }).waitFor();
   await assertNoDisplayedProof(secondPage);
 
-  console.log('Anonymous browser journey passed all six registered scenarios and saved-run verification, session isolation, revocation and reload.');
+  console.log('Anonymous browser journey passed all six registered scenarios and observed trace/saved-run verification, session isolation, revocation and reload.');
 } catch (error) {
   // Playwright errors can include actual locator contents, URLs and request details.
   const detail = error instanceof JourneyError ? error.message : 'Browser operation failed or timed out.';
