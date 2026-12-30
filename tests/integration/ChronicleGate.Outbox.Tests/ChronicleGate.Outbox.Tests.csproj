@@ -11,6 +11,8 @@
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.0.2"><PrivateAssets>all</PrivateAssets></PackageReference>
     <PackageReference Include="Testcontainers.PostgreSql" Version="4.7.0" />
+    <!-- Mitigate transitive SSH.NET advisories in test tooling only. -->
+    <PackageReference Include="SSH.NET" Version="2026.0.1" PrivateAssets="all" />
     <PackageReference Include="Testcontainers.RabbitMq" Version="4.7.0" />
     <ProjectReference Include="../../../packages/outbox/ChronicleGate.Outbox.csproj" />
     <ProjectReference Include="../../../packages/persistence/ChronicleGate.Persistence.csproj" />
