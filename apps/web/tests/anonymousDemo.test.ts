@@ -275,6 +275,89 @@ test('verifies a displayed policy or order result through the same-origin, heade
   }
 });
 
+test('re-fetches an authorized saved run and exports only normalized result data', async () => {
+  const traced = { ...policyResult, executionTrace };
+  const { client, requests } = mockClient(
+    Response.json(issued, { status: 201 }), Response.json(traced), Response.json(traced),
+    Response.json({
+      ...traced, ...issued, proof,
+      observations: [{ ...policyObservation, workspaceId: scopeResponse.workspaceId }],
+      checks: [{ ...checks[0], proof }],
+      executionTrace: { ...executionTrace, proof, spans: [{ ...rootSpan, secret }, policySpan] },
+    }),
+  );
+  await client.start(signal());
+  const displayed = await client.runScenario('cross-tenant-attempt', signal());
+  await client.verifySavedRun(displayed, signal());
+  const { filename, json } = await client.exportVerifiedRun(displayed, signal());
+  assert.equal(requests.length, 4);
+  assert.equal(requests[3].url, origin + runsPath + runId);
+  const init = requests[3].init;
+  assert.equal(init?.method, 'GET');
+  assert.deepEqual([...new Headers(init?.headers)], [['authorization', proof]]);
+  assert.equal(init?.body, undefined);
+  assert.equal(init?.mode, 'same-origin');
+  assert.equal(init?.credentials, 'omit');
+  assert.equal(init?.cache, 'no-store');
+  assert.equal(init?.redirect, 'error');
+  assert.equal(init?.referrerPolicy, 'no-referrer');
+  assert.ok(init?.signal);
+
+  assert.equal(filename, `chronicle-gate-run-${runId}.json`);
+  assert.ok(Buffer.byteLength(json) <= 9216);
+  assert.deepEqual(JSON.parse(json), { format: 'chronicle-gate-anonymous-run/v1', result: displayed });
+  for (const value of [secret, proof, scopeResponse.sessionId, scopeResponse.workspaceId]) {
+    assert.equal(json.includes(value), false);
+  }
+});
+
+test('blocks export when the saved result diverges or the gateway denies the session', async () => {
+  const { client, requests } = mockClient(
+    Response.json(issued, { status: 201 }), Response.json(orderResult),
+    Response.json({ ...orderResult, checks: [{ name: 'changed-check', passed: true }] }),
+    new Response(secret, { status: 403 }),
+  );
+  await client.start(signal());
+  const displayed = await client.runScenario('duplicate-order', signal());
+  await assert.rejects(client.exportVerifiedRun(displayed, signal()), hasCode('run-mismatch'));
+  await assert.rejects(client.exportVerifiedRun(displayed, signal()), hasCode('inactive'));
+  await assert.rejects(client.exportVerifiedRun(displayed, signal()), hasCode('inactive'));
+  assert.equal(requests.length, 4);
+});
+
+test('blocks export if allowed fields contain session/workspace IDs or credential markers', async () => {
+  const spoofed = [
+    { ...policyResult, runId: scopeResponse.sessionId },
+    { ...policyResult, observations: [{ ...policyObservation, policyVersion: scopeResponse.workspaceId.toUpperCase() }] },
+    { ...policyResult, observations: [{ ...policyObservation, step: 'chroniclegateanonymous' }] },
+  ];
+  for (const payload of spoofed) {
+    const { client } = mockClient(Response.json(issued, { status: 201 }), Response.json(payload), Response.json(payload));
+    await client.start(signal());
+    const displayed = await client.runScenario('cross-tenant-attempt', signal());
+    await assert.rejects(client.exportVerifiedRun(displayed, signal()), hasCode('invalid-scenario'));
+  }
+});
+
+test('discards a verified export when its request is aborted, forgotten or expired before completion', async () => {
+  for (const [interrupt, code] of [['abort', 'cancelled'], ['forget', 'cancelled'], ['expire', 'inactive']] as const) {
+    const controller = new AbortController();
+    let current = now;
+    const client = new AnonymousDemoClient(origin, async input => {
+      if (String(input) === origin + path) return Response.json(issued, { status: 201 });
+      if (String(input) === origin + runsPath + runId) {
+        if (interrupt === 'abort') controller.abort();
+        else if (interrupt === 'forget') client.forget();
+        else current = Date.parse(scopeResponse.expiresAt);
+      }
+      return Response.json(orderResult);
+    }, () => current);
+    await client.start(signal());
+    const displayed = await client.runScenario('duplicate-order', signal());
+    await assert.rejects(client.exportVerifiedRun(displayed, controller.signal), hasCode(code));
+  }
+});
+
 test('rejects invalid run routes and a saved result with a different ID, scenario, check or observation', async () => {
   const cases: [Response, AnonymousDemoError['code']][] = [
     [Response.json({ ...policyResult, runId: scopeResponse.sessionId }), 'run-mismatch'],

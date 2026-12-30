@@ -64,6 +64,7 @@ export type DemoScenarioResult = {
   | { kind: 'order'; observations: OrderObservation[] }
 );
 const maxResponseBytes = 8192;
+const maxExportBytes = 9216;
 const maxExpiryOffset = 16 * 60 * 1000;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const emptyUuid = '00000000-0000-0000-0000-000000000000';
@@ -345,6 +346,26 @@ export class AnonymousDemoClient {
   }
 
   async verifySavedRun(displayed: DemoScenarioResult, signal: AbortSignal): Promise<void> {
+    await this.#readMatchingSavedRun(displayed, signal);
+  }
+
+  async exportVerifiedRun(displayed: DemoScenarioResult, signal: AbortSignal): Promise<{ filename: string; json: string }> {
+    const session = this.#activeSession();
+    const saved = await this.#readMatchingSavedRun(displayed, signal);
+    this.#assertCurrentSession(session, signal);
+    const json = JSON.stringify({ format: 'chronicle-gate-anonymous-run/v1', result: saved });
+    const lowerCaseJson = json.toLowerCase();
+    const secret = session.proof.slice(-64).toLowerCase();
+    if (new TextEncoder().encode(json).byteLength > maxExportBytes ||
+        lowerCaseJson.includes('chroniclegateanonymous') ||
+        lowerCaseJson.includes(session.scope.sessionId.toLowerCase()) ||
+        lowerCaseJson.includes(session.scope.workspaceId.toLowerCase()) || lowerCaseJson.includes(secret)) {
+      throw new AnonymousDemoError('invalid-scenario');
+    }
+    return { filename: `chronicle-gate-run-${saved.runId}.json`, json };
+  }
+
+  async #readMatchingSavedRun(displayed: DemoScenarioResult, signal: AbortSignal): Promise<DemoScenarioResult> {
     const registered = demoScenarios.find(item => item.slug === displayed.scenario);
     if (!registered || !isId(displayed.runId)) throw new AnonymousDemoError('invalid-scenario');
     const session = this.#activeSession();
@@ -362,6 +383,7 @@ export class AnonymousDemoClient {
     if (saved.runId !== displayed.runId || JSON.stringify(saved) !== JSON.stringify(displayed)) {
       throw new AnonymousDemoError('run-mismatch');
     }
+    return saved;
   }
 
   #assertCurrentSession(session: DemoSession, signal: AbortSignal): void {
