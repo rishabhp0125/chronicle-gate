@@ -110,7 +110,7 @@ public sealed class OutboxDeliveryPump
         NpgsqlTransaction transaction, Guid eventId, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand("""
-            SELECT event_id,event_kind,resource_id,correlation_id,causation_id,occurred_at
+            SELECT event_id,event_kind,resource_id,correlation_id,causation_id,occurred_at,trace_parent
             FROM chronicle_gate.outbox WHERE workspace_id=@workspace AND event_id=@event
             FOR SHARE
             """, connection, transaction);
@@ -120,6 +120,6 @@ public sealed class OutboxDeliveryPump
         if (!await row.ReadAsync(ct)) return null;
         return new OutboxEvent(row.GetGuid(0), Enum.Parse<OutboxEventKind>(row.GetString(1)),
             row.GetGuid(2), row.GetGuid(3), row.IsDBNull(4) ? null : row.GetGuid(4),
-            row.GetFieldValue<DateTimeOffset>(5));
+            row.GetFieldValue<DateTimeOffset>(5), row.IsDBNull(6) ? null : row.GetString(6));
     }
 }

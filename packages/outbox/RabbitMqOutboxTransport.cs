@@ -115,7 +115,7 @@ public sealed class RabbitMqOutboxTransport
 
     private static bool IsValid(OutboxEvent value) =>
         value.EventId != Guid.Empty && value.ResourceId != Guid.Empty && value.CorrelationId != Guid.Empty
-        && value.CausationId != Guid.Empty && Enum.IsDefined(value.Kind) && value.OccurredAt != default;
+        && value.CausationId != Guid.Empty && Enum.IsDefined(value.Kind) && value.OccurredAt != default && value.HasValidTraceContext();
 
     private static CancellationTokenSource Deadline(CancellationToken caller)
     {
