@@ -23,3 +23,9 @@ Snapshot of main at `5eb7249061c686da4411763fe69e527c9bc5aa55`. **Release accept
 - [ ] Publish reproducible local and API documentation, walkthrough, limitations and actual acceptance evidence. Record unperformed checks as pending and retain the deterministic non-LLM path.
 
 The active roadmap targets a January 22, 2027 functional beta and February 5 measured release, with February 19 conditional contingency. Dates are forecasts and do not waive gates. No public deployment, measured performance, or production security certification is established by this inventory.
+
+## NuGet dependency security gate (CG-18)
+
+Integration-test tooling uses Testcontainers 4.7.0, which resolves SSH.NET 2024.2.0 by default. The high-severity [GHSA-mggc-4xg6-vcxf](https://github.com/advisories/GHSA-mggc-4xg6-vcxf) and [GHSA-q939-rpr3-3284](https://github.com/advisories/GHSA-q939-rpr3-3284) advisories identify 2026.0.0 as the patched release. The Testcontainers test projects explicitly pin [SSH.NET 2026.0.1](https://www.nuget.org/packages/SSH.NET/2026.0.1) with private assets; production projects are not modified. Keep this pin until the parent dependency resolves a verified patched release without it.
+
+The NuGet dependency security audit workflow restores every tracked .NET project with direct and transitive auditing enabled, failing on high/critical advisories or audit-source failure. It is scoped to NuGet dependency security, not a replacement for integration, browser, container, privacy, authorization, or performance acceptance. No warnings are suppressed. CI results and exact commit are recorded in the issue/PR evidence.
