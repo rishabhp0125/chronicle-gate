@@ -149,7 +149,50 @@ async function verify(page, scope) {
   await assertNoDisplayedProof(page);
 }
 
-async function runScenario(page, fixture) {
+async function verifyExport(page, fixture, runId, scope) {
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    clickAndWait(page, 'Download verified run JSON', 'GET', '/api/demo/anonymous/runs/' + runId, 200),
+  ]);
+  try {
+    check(download.suggestedFilename() === 'chronicle-gate-run-' + runId + '.json',
+      'Verified export filename did not match the displayed run.');
+    const stream = await download.createReadStream();
+    check(stream !== null, 'Verified export did not produce a readable download.');
+    let size = 0;
+    const chunks = [];
+    for await (const chunk of stream) {
+      size += chunk.length;
+      check(size <= 9216, 'Verified export exceeded the bounded result size.');
+      chunks.push(chunk);
+    }
+    const content = Buffer.concat(chunks).toString('utf8');
+    // Never print downloaded contents. Fail on any session/workspace or proof shape.
+    check(!content.includes(scope.session) && !content.includes(scope.workspace) &&
+      !/ChronicleGateAnonymous|[\da-f]{64}/i.test(content), 'Private session data found in export.');
+    const report = JSON.parse(content);
+    check(report.format === 'chronicle-gate-anonymous-run/v1' &&
+      Object.keys(report).sort().join(',') === 'format,result', 'Unexpected export envelope.');
+    const result = report.result;
+    check(result.runId === runId && result.scenario === fixture.slug && result.passed === true &&
+      result.kind === (fixture.slug === 'duplicate-order' || fixture.slug === 'payment-outage' ? 'order' : 'policy'),
+      'Export did not match the displayed run.');
+    check(Object.keys(result).sort().join(',') === 'checks,executionTrace,kind,observations,passed,runId,scenario',
+      'Unexpected exported result fields.');
+    check(result.checks.length === fixture.checks.length && result.checks.every(item =>
+      item.passed && fixture.checks.includes(item.name)), 'Export checks did not match fixture.');
+    check(result.executionTrace.evidence === 'observed-in-process' &&
+      result.executionTrace.spans.length === 2 &&
+      result.executionTrace.spans[1].parentSpanId === result.executionTrace.spans[0].spanId &&
+      result.executionTrace.spans[1].causationId === result.executionTrace.spans[0].eventId,
+      'Export omitted or misrepresented observed local trace.');
+    await assertNoDisplayedProof(page);
+  } finally {
+    await download.delete();
+  }
+}
+
+async function runScenario(page, fixture, scope) {
   await clickAndWait(page, fixture.label, 'POST', scenarioPath + fixture.slug, 200);
   await expectStatus(page, 'Scenario completed. All checks passed.');
   await assertNoDisplayedProof(page);
@@ -176,6 +219,7 @@ async function runScenario(page, fixture) {
   await clickAndWait(page, 'Verify saved run', 'GET', '/api/demo/anonymous/runs/' + runId, 200);
   await expectStatus(page, 'Saved run verified.');
   await assertNoDisplayedProof(page);
+  await verifyExport(page, fixture, runId, scope);
   return runId;
 }
 
@@ -214,7 +258,7 @@ try {
   const runIds = new Set();
   for (const fixture of scenarios) {
     stage = 'run ' + fixture.label;
-    const runId = await runScenario(firstPage, fixture);
+    const runId = await runScenario(firstPage, fixture, first);
     check(!runIds.has(runId), 'The gateway repeated a scenario run ID.');
     runIds.add(runId);
   }
@@ -223,6 +267,8 @@ try {
   await assertScope(secondPage, second);
   check(await controls(secondPage).getByRole('heading', { name: / results$/ }).count() === 0,
     'The other browser context displayed a scenario result.');
+  check(await controls(secondPage).getByRole('button', { name: 'Download verified run JSON', exact: true }).count() === 0,
+    'An unrelated browser context exposed an export action.');
 
   stage = 'revoke the first session';
   await end(firstPage);
@@ -239,7 +285,7 @@ try {
   await controls(secondPage).getByRole('button', { name: 'Start demo session', exact: true }).waitFor();
   await assertNoDisplayedProof(secondPage);
 
-  console.log('Anonymous browser journey passed all six registered scenarios and observed trace/saved-run verification, session isolation, revocation and reload.');
+  console.log('Anonymous browser journey passed all six registered scenarios and observed trace/saved-run verification, verified JSON downloads, session isolation, revocation and reload.');
 } catch (error) {
   // Playwright errors can include actual locator contents, URLs and request details.
   const detail = error instanceof JourneyError ? error.message : 'Browser operation failed or timed out.';

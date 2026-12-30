@@ -199,3 +199,20 @@ This is actual local instrumentation of a synthetic execution, not an
 observed distributed network trace, field lineage, production transaction or
 a latency benchmark. Broker/SDK propagation, deeper observed lineage and
 release acceptance remain outstanding.
+
+## Verified anonymous run export (CG-16/17)
+
+The current scenario result can be downloaded as a private local JSON file. Each
+explicit download re-fetches the saved run using the current scoped anonymous
+proof through the existing same-origin, no-store API; the visible parsed result
+must match the saved normalized result, including any observed in-process trace.
+Expiry, revoked/missing proof, mismatch, cancellation and invalid data prevent
+export. No extra server endpoint, upload, sharing or storage is introduced.
+The versioned `chronicle-gate-anonymous-run/v1` envelope contains only the
+normalized scenario result (registered scenario, run identifier, modeled
+observations and checks, optional observed local trace), never raw response
+fields, session/workspace identifiers or credentials. File names contain only
+the run ID. The downloaded file is under the user's control; it is not a
+shareable investigation link or distributed trace. Legacy results without
+trace evidence must not claim it. Full reporting/CSV, authenticated exports,
+distributed tracing and public deployment acceptance remain outstanding.

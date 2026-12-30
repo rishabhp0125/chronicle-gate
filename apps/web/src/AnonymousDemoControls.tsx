@@ -4,7 +4,7 @@ import {
   type DemoScenarioResult, type DemoScenarioSlug, type DemoScope,
 } from './anonymousDemo.ts';
 
-type Operation = 'start' | 'verify' | 'verify-run' | 'end' | DemoScenarioSlug;
+type Operation = 'start' | 'verify' | 'verify-run' | 'download-run' | 'end' | DemoScenarioSlug;
 type Notice = { text: string; error?: boolean };
 
 const policyReasons = [
@@ -176,6 +176,24 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
         if (request.current === controller) {
           setNotice({ text: 'Saved run verified.' });
         }
+      } else if (operation === 'download-run') {
+        if (!result || !scope) return;
+        const { filename, json } = await client.exportVerifiedRun(result, signal);
+        if (request.current !== controller || signal.aborted) return;
+        if (Date.now() >= scope.expiresAt) {
+          client.forget();
+          throw new AnonymousDemoError('inactive');
+        }
+        const link = document.createElement('a');
+        const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+        try {
+          link.href = url;
+          link.download = filename;
+          link.click();
+          setNotice({ text: 'Verified run JSON download started.' });
+        } finally {
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
       } else {
         setResult(null);
         const next = await client.runScenario(operation, signal);
@@ -246,6 +264,9 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
               <div className="anonymous-demo-actions">
                 <button type="button" disabled={pending !== null} onClick={() => void run('verify-run')}>
                   {pending === 'verify-run' ? 'Verifying…' : 'Verify saved run'}
+                </button>
+                <button type="button" disabled={pending !== null} onClick={() => void run('download-run')}>
+                  {pending === 'download-run' ? 'Verifying for download…' : 'Download verified run JSON'}
                 </button>
               </div>
             </>}
