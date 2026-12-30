@@ -54,7 +54,9 @@ export function parseReview(value: unknown, expectedVersion: string): PolicyRevi
 }
 const lineageKinds = ['Source','Dataset','LogicalRecord','Field','Transformation','Destination','DerivedOutput'] as const;
 const lineageRelations = ['Contains','Reads','Transforms','Writes','Derives'] as const;
-const lineageLimit = 128;
+const lineageDirections = ['upstream','downstream'] as const;
+export const lineageDepths = [1,2,3,4] as const;
+export const lineageEdgeLimit = 128;
 const lineageByteLimit = 65_536;
 type LineageKind = typeof lineageKinds[number];
 type LineageRelation = typeof lineageRelations[number];
@@ -63,17 +65,47 @@ type LineageEdge = {
   edgeId:string;sourceId:string;sourceKind:LineageKind;targetId:string;targetKind:LineageKind;
   relation:LineageRelation;confidence:'Observed'|'Inferred';evidenceEventId:string|null;
 };
-export type LineageNeighborhood = {root:LineageNode;neighbors:LineageEdge[];truncated:boolean};
+export type LineageTraversal = {direction:typeof lineageDirections[number];depth:typeof lineageDepths[number]};
+export type LineageNeighborhood = {root:LineageNode;neighbors:LineageEdge[];truncated:boolean} &
+  (LineageTraversal|{direction?:never;depth?:never});
 
 function member<T extends string>(values:readonly T[],value:unknown):value is T {
   return values.some(item=>item===value);
 }
-export function parseLineage(value:unknown,expectedNode:string):LineageNeighborhood {
-  const {root,neighbors,truncated}=object(value,['root','neighbors','truncated']);
+function validTraversal(traversal:LineageTraversal):boolean {
+  return lineageDirections.includes(traversal.direction)&&lineageDepths.includes(traversal.depth);
+}
+
+function reachableLineage(edges:LineageEdge[],rootId:string,traversal:LineageTraversal):boolean {
+  let frontier=new Set([rootId]);
+  const reached=new Set(frontier);
+  let edgeCount=0;
+  for(let hop=0;hop<traversal.depth&&frontier.size>0;hop++){
+    const next=new Set<string>();
+    for(const edge of edges){
+      const from=traversal.direction==='downstream'?edge.sourceId:edge.targetId;
+      const to=traversal.direction==='downstream'?edge.targetId:edge.sourceId;
+      if(!frontier.has(from))continue;
+      edgeCount++;
+      if(!reached.has(to)){
+        reached.add(to);
+        next.add(to);
+      }
+    }
+    frontier=next;
+  }
+  return edgeCount===edges.length;
+}
+
+export function parseLineage(value:unknown,expectedNode:string,traversal?:LineageTraversal):LineageNeighborhood {
+  const keys=['root','neighbors','truncated'];
+  if(traversal)keys.push('direction','depth');
+  const {root,neighbors,truncated,direction,depth}=object(value,keys);
   const {nodeId,kind}=object(root,['nodeId','kind']);
   if(!id(nodeId)||nodeId.toLowerCase()!==expectedNode.toLowerCase()||!member(lineageKinds,kind)||
-      !Array.isArray(neighbors)||neighbors.length>lineageLimit||typeof truncated!=='boolean'||
-      (truncated&&neighbors.length!==lineageLimit))
+      !Array.isArray(neighbors)||neighbors.length>lineageEdgeLimit||typeof truncated!=='boolean'||
+      (truncated&&neighbors.length!==lineageEdgeLimit)||
+      (traversal&&(!validTraversal(traversal)||direction!==traversal.direction||depth!==traversal.depth)))
     throw new Error('Unexpected operator response.');
   const rootId=nodeId.toLowerCase();
   const kinds=new Map<string,LineageKind>([[rootId,kind]]);
@@ -87,14 +119,17 @@ export function parseLineage(value:unknown,expectedNode:string):LineageNeighborh
         (confidence==='Observed'?!id(evidenceEventId):evidenceEventId!==null))
       throw new Error('Unexpected operator response.');
     const edge=edgeId.toLowerCase(),source=sourceId.toLowerCase(),target=targetId.toLowerCase();
-    if(source===target||(source!==rootId&&target!==rootId)||edgeIds.has(edge)||
+    if(source===target||(!traversal&&source!==rootId&&target!==rootId)||edgeIds.has(edge)||
         (kinds.has(source)&&kinds.get(source)!==sourceKind)||(kinds.has(target)&&kinds.get(target)!==targetKind))
       throw new Error('Unexpected operator response.');
     edgeIds.add(edge);kinds.set(source,sourceKind);kinds.set(target,targetKind);
     return {edgeId:edge,sourceId:source,sourceKind,targetId:target,targetKind,relation,confidence,
       evidenceEventId:typeof evidenceEventId==='string'?evidenceEventId.toLowerCase():null};
   });
-  return {root:{nodeId:rootId,kind},neighbors:edges,truncated};
+  const neighborhood={root:{nodeId:rootId,kind},neighbors:edges,truncated};
+  if(!traversal)return neighborhood;
+  if(!reachableLineage(edges,rootId,traversal))throw new Error('Unexpected operator response.');
+  return {...neighborhood,direction:traversal.direction,depth:traversal.depth};
 }
 
 async function readLineageBody(response:Response):Promise<unknown> {
@@ -165,13 +200,15 @@ export class OperatorClient {
     if(!id(root))throw new Error('Unexpected operator response.');
     return root.toLowerCase();
   }
-  async lineage(nodeId:string,signal:AbortSignal):Promise<LineageNeighborhood>{
+  async lineage(nodeId:string,signal:AbortSignal,traversal?:LineageTraversal):Promise<LineageNeighborhood>{
     if(!id(nodeId))throw new Error('Enter a valid lineage node UUID.');
     const root=nodeId.toLowerCase();
-    const response=await this.#get('lineage/'+root,signal);
+    if(traversal&&!validTraversal(traversal))throw new Error('Choose a lineage direction and a depth from 1 to 4.');
+    const query=traversal?'?'+new URLSearchParams({direction:traversal.direction,depth:String(traversal.depth)}):'';
+    const response=await this.#get('lineage/'+root+query,signal);
     const value=await readLineageBody(response);
     if(signal.aborted)throw new Error('Operator request could not be confirmed.');
-    return parseLineage(value,root);
+    return parseLineage(value,root,traversal);
   }
   async #post(path:'session'|'session/revoke'|'policy/drafts'|'policy/simulate'|'policy/activate',
       authorization:string, expected:number, signal:AbortSignal, body?:object):Promise<unknown>{

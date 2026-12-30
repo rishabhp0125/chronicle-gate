@@ -48,4 +48,21 @@ The gateway rechecks and locks live identity/grants/session for each read. The o
 opaque node/edge IDs, typed relationships and confidence, evidence event ID and truncation flag.
 Unknown nodes return 404 after authorization; foreign workspace requests return 403.
 No raw values or arbitrary query/filter are exposed. This endpoint is not a public anonymous
-service or general-purpose production graph inspector. No UI or end-to-end browser claim yet.
+service or general-purpose production graph inspector.
+
+## Directional graph exploration (CG-08/22)
+
+The same authorized operator route and console now support upstream or downstream
+exploration: `?direction=upstream&depth=2` (or `downstream`). Both parameters
+are required together, depth is 1–4 and optional limit is 1–128 (default 128).
+The original no-direction request and response remain unchanged. The directional
+response adds `direction` and `depth` to the existing root, edges and truncation.
+Breadth-first traversal follows only the selected direction, visits each node at
+most once, and uses workspace-indexed edge-ID ordering. Cycles and alternate edges
+are shown once; confidence and audit evidence are preserved, not promoted to
+observed causality. At most 129 indexed edge scans and 129 edge rows (128 plus
+one overflow probe) are used; the gateway has a five-second graph-read deadline.
+Truncation describes an edge cap within the requested horizon; the depth itself
+is an explicit scope, not proof that no further consequences exist. Concurrent
+append-only writes can change later reads; this is not a complete causal or
+cost/blast-radius model. The human grant, session and identity rechecks are unchanged.

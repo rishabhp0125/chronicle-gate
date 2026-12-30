@@ -346,8 +346,41 @@ public sealed class GatewayAuthTests
         Assert.DoesNotContain("Synthetic Customer", result.Body);
         Assert.DoesNotContain("synthetic@example.invalid", result.Body);
         Assert.DoesNotContain("SYNTHETIC-ONLY", result.Body);
+        const string upstream = "?direction=upstream&depth=2";
+        foreach (var invalid in new[] { "?direction=upstream", "?depth=2", "?direction=both&depth=2",
+                    "?direction=downstream&depth=5", "?direction=upstream&depth=0",
+                    "?direction=upstream&direction=downstream&depth=2", "?direction=upstream&depth=2&unknown=1" })
+            Assert.Equal(HttpStatusCode.BadRequest, (await ReadGraph(a, rootId, human, invalid)).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await ReadGraph(a, rootId, null, upstream)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ReadGraph(a, rootId, Machine(machine), upstream)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ReadGraph(b, rootId, "Bearer " + Jwt(b, owner, key, Now), upstream)).Status);
+        Assert.Equal(HttpStatusCode.NotFound, (await ReadGraph(a, Guid.NewGuid(), human, upstream)).Status);
+        var upstreamResult = await ReadGraph(a, rootId, human, upstream);
+        Assert.Equal(HttpStatusCode.OK, upstreamResult.Status);
+        using (var json = JsonDocument.Parse(upstreamResult.Body))
+        {
+            Assert.Equal("upstream", json.RootElement.GetProperty("direction").GetString());
+            Assert.Equal(2, json.RootElement.GetProperty("depth").GetInt32());
+            Assert.False(json.RootElement.GetProperty("truncated").GetBoolean());
+            var edges = json.RootElement.GetProperty("neighbors").EnumerateArray().ToArray();
+            Assert.Equal(4, edges.Length);
+            Assert.Equal(2, edges.Count(e => e.GetProperty("targetId").GetGuid() == rootId));
+            Assert.Equal(2, edges.Count(e => e.GetProperty("relation").GetString() == "Reads"));
+            Assert.All(edges, e => Assert.Equal("Observed", e.GetProperty("confidence").GetString()));
+        }
+        Assert.DoesNotContain("synthetic@example.invalid", upstreamResult.Body);
+        Assert.DoesNotContain("Synthetic Customer", upstreamResult.Body);
+        var downstream = await ReadGraph(a, rootId, human, "?direction=downstream&depth=2");
+        Assert.Equal(HttpStatusCode.OK, downstream.Status);
+        using (var json = JsonDocument.Parse(downstream.Body))
+            Assert.Equal(0, json.RootElement.GetProperty("neighbors").GetArrayLength());
+        var capped = await ReadGraph(a, rootId, human, upstream + "&limit=1");
+        Assert.Equal(HttpStatusCode.OK, capped.Status);
+        using (var json = JsonDocument.Parse(capped.Body))
+            Assert.True(json.RootElement.GetProperty("truncated").GetBoolean());
         await Sql("DELETE FROM chronicle_gate.role_permissions WHERE workspace_id=@a AND role_id=@admin AND permission='demo:lineage:read'");
         Assert.Equal(HttpStatusCode.Forbidden, (await ReadGraph(a, rootId, human)).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ReadGraph(a, rootId, human, upstream)).Status);
         await AssertDenied(a, Machine(machine)); // The agent does not own this row.
 
         var scopedAllow = new PolicyVersion(a, policyId, Guid.NewGuid(), [

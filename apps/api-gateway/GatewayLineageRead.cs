@@ -44,12 +44,29 @@ public sealed class GatewayLineageRead
             return Results.StatusCode(403);
         if (node == Guid.Empty) return Results.StatusCode(400);
         int limit = LineageGraph.MaxNeighbors;
-        if (context.Request.Query.Count > 0)
+        LineageDirection? direction = null;
+        int depth = 1;
+        var query = context.Request.Query;
+        if (query.Keys.Any(k => !string.Equals(k, "limit", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(k, "direction", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(k, "depth", StringComparison.OrdinalIgnoreCase)))
+            return Results.StatusCode(400);
+        if (query.TryGetValue("limit", out var values) &&
+            (values.Count != 1 || !int.TryParse(values[0], out limit) || limit < 1 || limit > LineageGraph.MaxNeighbors))
+            return Results.StatusCode(400);
+        if (query.ContainsKey("direction") || query.ContainsKey("depth"))
         {
-            if (context.Request.Query.Count != 1 ||
-                !context.Request.Query.TryGetValue("limit", out var values) || values.Count != 1 ||
-                !int.TryParse(values[0], out limit) || limit < 1 || limit > LineageGraph.MaxNeighbors)
+            if (!query.TryGetValue("direction", out var directions) || directions.Count != 1 ||
+                !query.TryGetValue("depth", out var depths) || depths.Count != 1 ||
+                !int.TryParse(depths[0], out depth) || depth < 1 || depth > LineageGraph.MaxDepth)
                 return Results.StatusCode(400);
+            direction = directions[0] switch
+            {
+                "upstream" => LineageDirection.Upstream,
+                "downstream" => LineageDirection.Downstream,
+                _ => null
+            };
+            if (direction is null) return Results.StatusCode(400);
         }
         try
         {
@@ -95,21 +112,26 @@ public sealed class GatewayLineageRead
                 session.Parameters.AddWithValue("now", clock.GetUtcNow().ToUniversalTime());
                 if (await session.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
             }
-            var graph = await new LineageGraph(workspace).ReadNeighborhoodAsync(tx, node, limit, ct);
-            await tx.CommitAsync(ct);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            var repository = new LineageGraph(workspace);
+            var graph = direction is { } traversal
+                ? await repository.ReadDirectionalAsync(tx, node, traversal, depth, limit, deadline.Token)
+                : await repository.ReadNeighborhoodAsync(tx, node, limit, deadline.Token);
+            await tx.CommitAsync(deadline.Token);
             if (graph is null) return Results.StatusCode(404);
-            return Results.Ok(new
+            var root = new { nodeId = graph.Root.NodeId, kind = graph.Root.Kind.ToString() };
+            var neighbors = graph.Neighbors.Select(n => new
             {
-                root = new { nodeId = graph.Root.NodeId, kind = graph.Root.Kind.ToString() },
-                neighbors = graph.Neighbors.Select(n => new
-                {
-                    edgeId = n.Edge.EdgeId, sourceId = n.Source.NodeId, sourceKind = n.Source.Kind.ToString(),
-                    targetId = n.Target.NodeId, targetKind = n.Target.Kind.ToString(),
-                    relation = n.Edge.Relation.ToString(), confidence = n.Edge.Confidence.ToString(),
-                    evidenceEventId = n.Edge.EvidenceEventId
-                }).ToArray(),
-                truncated = graph.Truncated
-            });
+                edgeId = n.Edge.EdgeId, sourceId = n.Source.NodeId, sourceKind = n.Source.Kind.ToString(),
+                targetId = n.Target.NodeId, targetKind = n.Target.Kind.ToString(),
+                relation = n.Edge.Relation.ToString(), confidence = n.Edge.Confidence.ToString(),
+                evidenceEventId = n.Edge.EvidenceEventId
+            }).ToArray();
+            return direction is null
+                ? Results.Ok(new { root, neighbors, truncated = graph.Truncated })
+                : Results.Ok(new { root, neighbors, truncated = graph.Truncated,
+                    direction = direction == LineageDirection.Upstream ? "upstream" : "downstream", depth });
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception) { return Results.StatusCode(503); }
