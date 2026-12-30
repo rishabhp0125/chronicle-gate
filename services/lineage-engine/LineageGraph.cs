@@ -6,6 +6,7 @@ namespace ChronicleGate.Lineage;
 public enum LineageNodeKind { Source=1, Dataset=2, LogicalRecord=3, Field=4, Transformation=5, Destination=6, DerivedOutput=7 }
 public enum LineageRelation { Contains=1, Reads=2, Transforms=3, Writes=4, Derives=5 }
 public enum LineageConfidence { Observed=1, Inferred=2 }
+public enum LineageDirection { Upstream=1, Downstream=2 }
 public sealed record LineageNode(Guid NodeId, LineageNodeKind Kind);
 public sealed record LineageEdge(Guid EdgeId, Guid SourceId, Guid TargetId, LineageRelation Relation,
     LineageConfidence Confidence, Guid? EvidenceEventId);
@@ -20,6 +21,7 @@ public sealed class LineageGraph(Guid authorizedWorkspaceId)
     private readonly Guid workspaceId=authorizedWorkspaceId!=Guid.Empty ? authorizedWorkspaceId :
         throw new ArgumentException("Authorized workspace required.",nameof(authorizedWorkspaceId));
     public const int MaxNeighbors=128;
+    public const int MaxDepth=4;
 
     // True = inserted; false = exact retry; divergent metadata for an existing ID fails.
     public async Task<bool> RegisterAsync(NpgsqlTransaction tx,LineageNode node,CancellationToken ct=default)
@@ -106,6 +108,56 @@ public sealed class LineageGraph(Guid authorizedWorkspaceId)
             var edge=ReadEdge(row);
             neighbors.Add(new(edge,new(edge.SourceId,(LineageNodeKind)row.GetInt32(6)),
                 new(edge.TargetId,(LineageNodeKind)row.GetInt32(7))));
+        }
+        return new(root,neighbors.AsReadOnly(),false);
+    }
+
+    // Directional breadth-first traversal. Each indexed scan explores a visited node once.
+    // At most limit+1 nodes, limit+1 returned rows and limit+1 edge scans are needed.
+    // At depth cutoff we do not inspect edges beyond the requested horizon.
+    // The result is recorded relationships, not an inferred proof of consequence.
+    public async Task<LineageNeighborhood?> ReadDirectionalAsync(NpgsqlTransaction tx,Guid nodeId,
+        LineageDirection direction,int depth,int limit=MaxNeighbors,CancellationToken ct=default)
+    {
+        if (nodeId==Guid.Empty) throw new ArgumentException("Node required.",nameof(nodeId));
+        if (!Enum.IsDefined(direction)) throw new ArgumentOutOfRangeException(nameof(direction));
+        if (depth is <1 or >MaxDepth) throw new ArgumentOutOfRangeException(nameof(depth));
+        if (limit is <1 or >MaxNeighbors) throw new ArgumentOutOfRangeException(nameof(limit));
+        var root=await ReadNodeAsync(tx,nodeId,ct);
+        if (root is null) return null;
+        var queue=new Queue<(Guid Id,int Distance)>();
+        var visited=new HashSet<Guid>{nodeId};
+        var neighbors=new List<LineageNeighbor>();
+        queue.Enqueue((nodeId,0));
+        // Only a fixed enum selects the indexed column; no request text enters SQL.
+        var predicate=direction==LineageDirection.Downstream?"source_id":"target_id";
+        while (queue.TryDequeue(out var current))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (current.Distance>=depth) continue;
+            await using var command=Command(tx,$"""
+                WITH candidates AS (
+                    SELECT * FROM chronicle_gate.lineage_edges
+                    WHERE workspace_id=@w AND {predicate}=@id ORDER BY edge_id LIMIT @remaining
+                )
+                SELECT e.edge_id,e.source_id,e.target_id,e.relation,e.confidence,e.evidence_event_id,s.kind,t.kind
+                FROM candidates e
+                JOIN chronicle_gate.lineage_nodes s ON s.workspace_id=e.workspace_id AND s.node_id=e.source_id
+                JOIN chronicle_gate.lineage_nodes t ON t.workspace_id=e.workspace_id AND t.node_id=e.target_id
+                ORDER BY e.edge_id
+                """);
+            command.Parameters.AddWithValue("id",current.Id);
+            command.Parameters.AddWithValue("remaining",limit-neighbors.Count+1);
+            await using var rows=await command.ExecuteReaderAsync(ct);
+            while (await rows.ReadAsync(ct))
+            {
+                if (neighbors.Count==limit) return new(root,neighbors.AsReadOnly(),true);
+                var edge=ReadEdge(rows);
+                neighbors.Add(new(edge,new(edge.SourceId,(LineageNodeKind)rows.GetInt32(6)),
+                    new(edge.TargetId,(LineageNodeKind)rows.GetInt32(7))));
+                var next=direction==LineageDirection.Downstream?edge.TargetId:edge.SourceId;
+                if (visited.Add(next)) queue.Enqueue((next,current.Distance+1));
+            }
         }
         return new(root,neighbors.AsReadOnly(),false);
     }

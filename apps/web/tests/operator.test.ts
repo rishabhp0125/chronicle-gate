@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {OperatorClient,operatorDraft,operatorOrigin,parseLineage,parseReview} from '../src/operator.ts';
+import {OperatorClient,operatorDraft,operatorOrigin,parseLineage,parseReview,type LineageTraversal} from '../src/operator.ts';
 import {newRule} from '../src/policyDraft.ts';
 const workspace='11111111-1111-4111-8111-111111111111';
 const versionId='22222222-2222-4222-8222-222222222222';
@@ -63,6 +63,16 @@ test('failed revoke and expired session erase local authorization; errors do not
 const lineageEdge={edgeId:workspace,sourceId:versionId,sourceKind:'Transformation',
   targetId:reviewId,targetKind:'DerivedOutput',relation:'Derives',confidence:'Observed',evidenceEventId:reviewId};
 const neighborhood={root:{nodeId:reviewId,kind:'DerivedOutput'},neighbors:[lineageEdge],truncated:false};
+const datasetId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const destinationId='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const inferred={confidence:'Inferred',evidenceEventId:null};
+const secondEdge={...lineageEdge,...inferred,edgeId:datasetId,sourceId:reviewId,sourceKind:'DerivedOutput',
+  targetId:datasetId,targetKind:'Dataset'};
+const thirdEdge={...lineageEdge,...inferred,edgeId:destinationId,sourceId:datasetId,sourceKind:'Dataset',
+  targetId:destinationId,targetKind:'Destination'};
+const downstream={direction:'downstream',depth:3} as const;
+const directional={...downstream,root:{nodeId:versionId,kind:'Transformation'},
+  neighbors:[lineageEdge,secondEdge,thirdEdge],truncated:false};
 
 test('lineage parser checks expected root, one-hop edges, evidence and bounds',()=>{
   assert.deepEqual(parseLineage(neighborhood,reviewId),neighborhood);
@@ -81,6 +91,39 @@ test('lineage parser checks expected root, one-hop edges, evidence and bounds',(
   assert.throws(()=>parseLineage(neighborhood,versionId),/Unexpected operator response/);
   const neighbors=Array.from({length:128},(_,i)=>({...lineageEdge,edgeId:workspace.slice(0,-4)+i.toString(16).padStart(4,'0')}));
   assert.equal(parseLineage({...neighborhood,neighbors,truncated:true},reviewId).truncated,true);
+});
+
+test('directional lineage parser uses bounded reachability in both directions and accepts cycles and alternate edges',()=>{
+  const cycle={...secondEdge,edgeId:versionId,sourceId:datasetId,sourceKind:'Dataset',
+    targetId:versionId,targetKind:'Transformation'};
+  const alternate={...secondEdge,edgeId:reviewId,targetId:destinationId,targetKind:'Destination'};
+  const unordered={...directional,neighbors:[thirdEdge,alternate,cycle,secondEdge,lineageEdge]};
+  assert.deepEqual(parseLineage(unordered,versionId,downstream),unordered);
+  const upstream={direction:'upstream',depth:3} as const;
+  const reversed={...unordered,...upstream,root:{nodeId:destinationId,kind:'Destination'}};
+  assert.deepEqual(parseLineage(reversed,destinationId,upstream),reversed);
+  const empty={...directional,neighbors:[]};
+  assert.deepEqual(parseLineage(empty,versionId,downstream),empty);
+  const neighbors=Array.from({length:128},(_,i)=>({...lineageEdge,edgeId:workspace.slice(0,-4)+i.toString(16).padStart(4,'0')}));
+  const atCap={...directional,neighbors,truncated:true};
+  assert.deepEqual(parseLineage(atCap,versionId,downstream),atCap);
+});
+
+test('directional lineage parser rejects mismatched metadata, disconnected or out-of-depth edges and inconsistent IDs',()=>{
+  const wrongWay={...directional,direction:'upstream'};
+  const shallow={direction:'downstream',depth:2} as const;
+  assert.throws(()=>parseLineage(wrongWay,versionId,{direction:'upstream',depth:3}),/Unexpected operator response/);
+  assert.throws(()=>parseLineage({...directional,...shallow},versionId,shallow),/Unexpected operator response/);
+  for(const invalid of [wrongWay,{...directional,depth:2},{...directional,depth:'3'},neighborhood,
+    {...directional,extra:'unexpected'},
+    {...directional,neighbors:[lineageEdge,thirdEdge]},
+    {...directional,neighbors:[lineageEdge,{...secondEdge,edgeId:lineageEdge.edgeId}]},
+    {...directional,neighbors:[lineageEdge,{...secondEdge,sourceKind:'Field'}]},
+    {...directional,neighbors:[lineageEdge,{...secondEdge,evidenceEventId:reviewId}]},
+    {...directional,truncated:true}]){
+    assert.throws(()=>parseLineage(invalid,versionId,downstream),/Unexpected operator response/);
+  }
+  assert.throws(()=>parseLineage(directional,versionId),/Unexpected operator response/);
 });
 
 test('customer read discards the projection and follows the validated root on a fixed GET route',async()=>{
@@ -107,6 +150,38 @@ test('customer read discards the projection and follows the validated root on a 
   await assert.rejects(c.lineage('../customer',signal),/valid lineage node UUID/);
   assert.deepEqual(calls.map(url=>new URL(url).pathname),
     ['session','customer','lineage/'+reviewId].map(path=>'/api/workspaces/'+workspace+'/demo/'+path));
+  assert.deepEqual(calls.map(url=>new URL(url).search),['','','']);
+});
+
+test('directional lineage uses the authorized GET route and validates the requested traversal',async()=>{
+  const signal=new AbortController().signal;
+  let reads=0;
+  let payload:unknown=directional;
+  const request:typeof fetch=async(input,init)=>{
+    if(String(input).endsWith('/session'))
+      return Response.json({accessToken:token,expiresAt:new Date(600_000).toISOString()},{status:201});
+    reads++;
+    assert.equal(input,'https://api.invalid/api/workspaces/'+workspace+'/demo/lineage/'+versionId+'?direction=downstream&depth=3');
+    assert.equal(init?.method,'GET');
+    assert.equal(init?.signal,signal);
+    assert.equal(init?.body,undefined);
+    assert.equal(init?.credentials,'omit');
+    assert.equal(init?.redirect,'error');
+    assert.equal(init?.cache,'no-store');
+    assert.equal(init?.referrerPolicy,'no-referrer');
+    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+token);
+    return Response.json(payload);
+  };
+  const c=new OperatorClient('https://api.invalid',workspace,request,()=>0);
+  await c.start(proof,signal);
+  assert.deepEqual(await c.lineage(versionId,signal,downstream),directional);
+  payload={...directional,depth:4};
+  await assert.rejects(c.lineage(versionId,signal,downstream),/Unexpected operator response/);
+  for(const invalid of [{...downstream,depth:0},{...downstream,depth:5},{...downstream,depth:1.5},
+    {...downstream,direction:'both&depth=4'}]){
+    await assert.rejects(c.lineage(versionId,signal,invalid as LineageTraversal),/Choose a lineage direction/);
+  }
+  assert.equal(reads,2);
 });
 
 test('lineage rejects a missing or malformed customer root, opaque failures and oversized bodies',async()=>{

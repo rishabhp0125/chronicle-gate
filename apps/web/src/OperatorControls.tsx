@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { type PolicyDraft, formatDraft } from './policyDraft.ts';
-import { OperatorClient, OperatorGatewayError, operatorDraft, operatorOrigin, type PolicyReview, type LineageNeighborhood } from './operator.ts';
+import { OperatorClient, OperatorGatewayError, operatorDraft, operatorOrigin,
+  type PolicyReview, type LineageNeighborhood, type LineageTraversal } from './operator.ts';
 import { LineageControls } from './LineageControls.tsx';
 
 type Saved = {key:string; versionId:string};
@@ -86,11 +87,11 @@ export function OperatorControls({draft,dirty}:{draft:PolicyDraft;dirty:boolean}
     await active.activate(id,signal);
     setMessage('Server confirmed reviewed policy activation.');
   },true);
-  const inspectLineage=(requestedNode?:string)=>void run(async signal=>{
+  const inspectLineage=(requestedNode?:string,traversal?:LineageTraversal)=>void run(async signal=>{
     const active=client.current;if(!active)return;
     setLineage(null);
     const root=requestedNode??await active.customerLineageRoot(signal);
-    const neighborhood=await active.lineage(root,signal);
+    const neighborhood=await active.lineage(root,signal,traversal);
     if(signal.aborted||client.current!==active)return;
     setNodeId(neighborhood.root.nodeId);setLineage(neighborhood);setMessage('Lineage loaded.');
   });
@@ -128,7 +129,7 @@ export function OperatorControls({draft,dirty}:{draft:PolicyDraft;dirty:boolean}
         <button type="button" disabled={busy||!confirmed} onClick={activate}>Activate reviewed version</button>
       </div>}
       <LineageControls busy={busy} graph={lineage} nodeId={nodeId} onNodeId={setNodeId}
-        onOpen={inspectLineage} onCustomer={()=>inspectLineage()}/>
+        onOpen={inspectLineage} onCustomer={traversal=>inspectLineage(undefined,traversal)}/>
     </>}
     {message&&<p className={failure?'policy-validation':'policy-help'} role={failure?'alert':'status'}>{message}</p>}
   </section>;
