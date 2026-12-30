@@ -202,9 +202,18 @@ runtime_psql --command 'SELECT count(*) FROM chronicle_gate.anonymous_demo_sessi
 if runtime_psql --command 'CREATE TABLE chronicle_gate.forbidden_probe(id integer)' >/dev/null 2>&1; then
   fail 'Runtime role unexpectedly has schema creation rights.'
 fi
-if runtime_psql --command 'SELECT count(*) FROM chronicle_gate.identities' >/dev/null 2>&1; then
-  fail 'Runtime role unexpectedly has identity access.'
-fi
+# Examine existing relations, not a guessed identity-table name. This also checks
+# effective grants inherited through PUBLIC or role membership.
+unrelated_count="$(admin_psql --tuples-only --no-align --command "
+  SELECT count(*) FROM pg_tables WHERE schemaname = 'chronicle_gate'
+    AND tablename NOT IN ('workspaces','anonymous_demo_sessions','anonymous_scenario_runs')")"
+[[ "$unrelated_count" =~ ^[1-9][0-9]*$ ]] || fail 'Expected unrelated migrated tables were not present.'
+unrelated_grants="$(admin_psql --tuples-only --no-align --command "
+  SELECT count(*) FROM pg_tables WHERE schemaname = 'chronicle_gate'
+    AND tablename NOT IN ('workspaces','anonymous_demo_sessions','anonymous_scenario_runs')
+    AND has_table_privilege('cg_hosted_runtime', format('%I.%I', schemaname, tablename),
+      'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')")"
+[[ "$unrelated_grants" == 0 ]] || fail 'Runtime role unexpectedly has access to unrelated application tables.'
 wait_for_status 200 "$origin/health/ready"
 wait_for_status 200 "$origin/"
 
@@ -227,4 +236,14 @@ wait_for_status 200 "$origin/health/ready"
 ChronicleGate__Demo__AnonymousPostgres="$runtime_connection;SSL Mode=Require" run_gateway --name "$invalid"
 exit_code="$(timeout 20s docker wait "$invalid")" || fail 'Hosted gateway did not reject non-verifying database TLS.'
 [[ "$exit_code" =~ ^[1-9][0-9]*$ ]] || fail 'Invalid hosted configuration did not fail startup.'
+# Inspect locally without printing raw gateway output or secrets.
+docker logs "$gateway" >"$tmp/gateway.log" 2>&1
+docker logs "$invalid" >"$tmp/invalid.log" 2>&1
+for log in "$tmp/gateway.log" "$tmp/invalid.log"; do
+  if grep -Fq -- "$CG_HOSTED_RUNTIME_PASSWORD" "$log" ||
+     grep -Fq -- "$POSTGRES_PASSWORD" "$log" ||
+     grep -Eiq 'ChronicleGateAnonymous[[:space:]]+[0-9a-f-]{36}\.[0-9a-f]{64}' "$log"; then
+    fail 'Hosted gateway emitted a credential in logs.'
+  fi
+done
 printf '%s\n' 'Hosted preview smoke passed with verified database TLS, restricted database role, HTTPS edge, and recovered readiness.'
