@@ -1,3 +1,4 @@
+using ChronicleGate.DeveloperSdk;
 using ChronicleGate.Demo.Commerce;
 using ChronicleGate.Outbox;
 using ChronicleGate.Persistence;
@@ -53,13 +54,23 @@ public sealed class SyntheticCommerceTests
             new(orderId, productId, quantity, Guid.NewGuid(), Guid.NewGuid(), null, time, mode);
 
         var outage = Make(order, product, 2, FakePaymentMode.Outage);
+        var trace = TraceEnvelope.Start(outage.CorrelationId, recorded: true);
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            first.PlaceAsync(outage with { Trace = TraceEnvelope.Start() }, ct));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            first.PlaceAsync(outage with { Trace = trace.Child(Guid.NewGuid()) }, ct));
+        Assert.Equal(5, await first.ReadStockAsync(product, ct));
+        outage = outage with { Trace = trace };
         var initial = await first.PlaceAsync(outage, ct);
         Assert.Equal(new SyntheticOrderResult(order, SyntheticOrderState.Pending, 1, false), initial);
         Assert.Equal(initial with { Replayed = true }, await first.PlaceAsync(outage, ct));
+        Assert.Equal(initial with { Replayed = true }, await first.PlaceAsync(outage with
+        { Trace = TraceEnvelope.Start(outage.CorrelationId) }, ct));
         Assert.Equal(initial with { Replayed = true }, await first.PlaceAsync(outage with { OperationId = Guid.NewGuid() }, ct));
         Assert.Equal(5, await first.ReadStockAsync(product, ct));
 
-        var recovered = outage with { Payment = FakePaymentMode.Available, OperationId = Guid.NewGuid(), CausationId = outage.OperationId };
+        var recovered = outage with { Payment = FakePaymentMode.Available, OperationId = Guid.NewGuid(), CausationId = outage.OperationId,
+            Trace = trace.Child(outage.OperationId) };
         var paid = await first.RetryAsync(recovered, ct);
         Assert.Equal(new SyntheticOrderResult(order, SyntheticOrderState.Paid, 2, false), paid);
         Assert.Equal(paid with { Replayed = true }, await first.RetryAsync(recovered, ct));
@@ -89,6 +100,7 @@ public sealed class SyntheticCommerceTests
 
         // Force an actual conflicting outbox event after stock mutation would occur.
         var collision = Make(Guid.NewGuid(), product, 1, FakePaymentMode.Available);
+        collision = collision with { Trace = TraceEnvelope.Start(collision.CorrelationId) };
         await using (var tx = await setup.BeginTransactionAsync(ct))
         {
             Assert.True(await new TransactionalOutbox(a).AppendAsync(tx, new OutboxEvent(collision.OperationId,
@@ -115,7 +127,11 @@ public sealed class SyntheticCommerceTests
         var eventsB = await new TransactionalOutbox(b).ReadBatchAsync(readTx, 100, ct);
         Assert.Equal(9, eventsA.Count); // 2 recovery + 3 outage + collision fixture + 1 recovery + 2 concurrent
         Assert.Equal(2, eventsB.Count);
-        Assert.Equal(outage.OperationId, Assert.Single(eventsA.Where(x => x.EventId == recovered.OperationId)).CausationId);
+        var recoveredEvent = Assert.Single(eventsA.Where(x => x.EventId == recovered.OperationId));
+        Assert.Equal(outage.OperationId, recoveredEvent.CausationId);
+        Assert.Equal(recovered.Trace!.Headers()[TraceEnvelope.TraceParentHeader], recoveredEvent.TraceParent);
+        Assert.Equal(trace.Headers()[TraceEnvelope.TraceParentHeader],
+            Assert.Single(eventsA.Where(x => x.EventId == outage.OperationId)).TraceParent);
         await readTx.RollbackAsync(ct);
     }
 }

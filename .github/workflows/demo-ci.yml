@@ -4,6 +4,7 @@ on:
     paths:
       - 'demo/**'
       - 'packages/outbox/**'
+      - 'packages/developer-sdk/**'
       - 'packages/persistence/**'
       - 'tests/integration/ChronicleGate.Demo.Tests/**'
       - '.github/workflows/demo-ci.yml'
@@ -11,6 +12,7 @@ on:
     paths:
       - 'demo/**'
       - 'packages/outbox/**'
+      - 'packages/developer-sdk/**'
       - 'packages/persistence/**'
       - 'tests/integration/ChronicleGate.Demo.Tests/**'
       - '.github/workflows/demo-ci.yml'
@@ -25,5 +27,5 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Test synthetic payment recovery, duplicate orders, stock and tenant isolation in PostgreSQL
+      - name: Test synthetic recovery, duplicate orders, tenant isolation and traced broker receipt
         run: dotnet test tests/integration/ChronicleGate.Demo.Tests/ChronicleGate.Demo.Tests.csproj -c Release

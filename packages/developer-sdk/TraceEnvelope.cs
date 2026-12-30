@@ -26,6 +26,14 @@ public sealed class TraceEnvelope
     public static TraceEnvelope Start(bool recorded = false) =>
         new(ActivityTraceId.CreateRandom(), ActivitySpanId.CreateRandom(), null, Guid.NewGuid(), null, recorded);
 
+    /// <summary>Starts a new trace for an already assigned trusted correlation reference.
+    /// Correlation is not authentication; caller must enforce workspace and identity separately.</summary>
+    public static TraceEnvelope Start(Guid correlationId, bool recorded = false)
+    {
+        if (correlationId == Guid.Empty) throw new ArgumentException("Correlation reference required.", nameof(correlationId));
+        return new(ActivityTraceId.CreateRandom(), ActivitySpanId.CreateRandom(), null, correlationId, null, recorded);
+    }
+
     /// <summary>Extract one validated internal propagation envelope and start a new local span.
     /// Caller must authenticate the sending service and verify the workspace separately.
     /// Unsupported versions, duplicate headers (comma joined by HTTP), invalid IDs and flags fail closed.</summary>

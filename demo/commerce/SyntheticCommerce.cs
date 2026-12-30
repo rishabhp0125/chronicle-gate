@@ -1,3 +1,4 @@
+using ChronicleGate.DeveloperSdk;
 using ChronicleGate.Outbox;
 using Npgsql;
 
@@ -7,7 +8,7 @@ public enum FakePaymentMode { Available, Outage }
 public enum SyntheticOrderState { Pending, Paid, SoldOut, Exhausted }
 
 public sealed record SyntheticOrderCommand(Guid OrderId, Guid ProductId, int Quantity, Guid OperationId,
-    Guid CorrelationId, Guid? CausationId, DateTimeOffset OccurredAt, FakePaymentMode Payment);
+    Guid CorrelationId, Guid? CausationId, DateTimeOffset OccurredAt, FakePaymentMode Payment, TraceEnvelope? Trace = null);
 
 public sealed record SyntheticOrderResult(Guid OrderId, SyntheticOrderState State, int Attempts, bool Replayed);
 
@@ -75,6 +76,11 @@ public sealed class SyntheticCommerce
             value.CorrelationId == Guid.Empty || value.CausationId == Guid.Empty || value.OccurredAt == default ||
             value.Quantity is < 1 or > MaxQuantity || !Enum.IsDefined(value.Payment))
             throw new ArgumentException("Invalid synthetic order command.");
+        // No incoming raw headers. The trusted caller supplies an SDK envelope; reject
+        // mismatched references before any transaction or idempotent early return.
+        if (value.Trace is { } trace &&
+            (trace.CorrelationId != value.CorrelationId || trace.CausationId != value.CausationId))
+            throw new ArgumentException("Synthetic trace references do not match the command.");
 
         await using var connection = await source.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
@@ -191,7 +197,8 @@ public sealed class SyntheticCommerce
         // and outbox writes share this transaction; a conflict rolls all of them back.
         var appended = await new TransactionalOutbox(workspace).AppendAsync(tx,
             new OutboxEvent(value.OperationId, OutboxEventKind.StateChanged, value.OrderId,
-                value.CorrelationId, value.CausationId, value.OccurredAt), ct);
+                value.CorrelationId, value.CausationId, value.OccurredAt,
+                value.Trace?.Headers()[TraceEnvelope.TraceParentHeader]), ct);
         if (!appended) throw new InvalidOperationException("Synthetic event already exists without its receipt.");
         await tx.CommitAsync(ct);
         return new(value.OrderId, state, attempts, false);
