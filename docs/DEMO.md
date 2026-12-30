@@ -30,8 +30,8 @@ actions are accepted. No HTTP route or public scenario controller is enabled.
 
 Verification: `dotnet test tests/integration/ChronicleGate.Demo.Tests/ChronicleGate.Demo.Tests.csproj -c Release`
 uses disposable PostgreSQL. Public/session
-authorization, split network service endpoints, trace/audit integration,
-broker dispatch and replay/lineage remain separate roadmap work. Storage
+authorization, split network service endpoints, durable audit and consumer span capture,
+operational broker scheduling and replay/lineage remain separate roadmap work. Storage
 retention and workspace limits must be implemented before public activation.
 
 ## Internal scenario orchestration (CG-09b)
@@ -53,6 +53,21 @@ against fixed expectations. A failed check means the run is not passed. Same
 run ID for the same scenario and workspace is rejected rather than reseeding;
 interrupted runs may preserve partial fixture state and require a new run ID.
 No unbounded retry loop, external calls, or fabricated completion event. The
-other four required scenarios, public/session authorization, retention, and
-integration with trace/replay/fault/lineage modules remain unfinished.
+other four required scenario families are implemented separately; this internal database-backed
+controller is not the public session route. Public integration, retention, replay/fault/lineage
+and broader trace capture remain separate work.
 
+
+## Actual traced commerce events (CG-07/09)
+
+The internal controller now starts one fresh server-local trace per registered run,
+retaining its deterministic correlation, event identifiers and logical times.
+Each actual state-changing operation carries a typed SDK span to the transactionally
+appended outbox event. A later attempt derives its parent and cause only from a
+preceding non-replayed committed operation; duplicate and late terminal operations
+still create no state events. The caller remains trusted and workspace-scoped;
+trace context is not authorization. Legacy direct commerce callers may omit it.
+The controller independently checks persisted traceparent values alongside receipts.
+Real broker integration verifies continuation in a trusted receipt callback; no
+hosted worker, externally accessible commerce endpoint, persisted consumer span
+store or public scenario integration is enabled by this change.

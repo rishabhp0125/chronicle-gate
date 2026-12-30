@@ -26,6 +26,22 @@ public sealed class TraceEnvelopeTests
         Assert.Equal(2, root.Headers().Count);
     }
 
+    [Fact]
+    public void TrustedCorrelationCanStartFreshTraceWithoutInventingCause()
+    {
+        var correlation = Guid.NewGuid();
+        var first = TraceEnvelope.Start(correlation, recorded: true);
+        var second = TraceEnvelope.Start(correlation);
+        Assert.Equal(correlation, first.CorrelationId);
+        Assert.Equal(correlation, second.CorrelationId);
+        Assert.NotEqual(first.TraceId, second.TraceId);
+        Assert.Null(first.ParentSpanId);
+        Assert.Null(first.CausationId);
+        Assert.True(first.Recorded);
+        Assert.False(second.Recorded);
+        Assert.Throws<ArgumentException>(() => TraceEnvelope.Start(Guid.Empty));
+    }
+
     [Theory]
     [InlineData("00-00000000000000000000000000000000-1111111111111111-00")]
     [InlineData("00-11111111111111111111111111111111-0000000000000000-00")]

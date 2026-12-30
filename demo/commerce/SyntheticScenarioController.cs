@@ -1,3 +1,4 @@
+using ChronicleGate.DeveloperSdk;
 using System.Security.Cryptography;
 using System.Text;
 using Npgsql;
@@ -44,6 +45,10 @@ public sealed class SyntheticScenarioController
             $"chronicle-gate:commerce:v1:{workspace:N}:{runId:N}:{scenario}:{label}")).AsSpan(0, 16));
         var product = Id("product");
         var correlation = Id("correlation");
+        // Fresh actual run context; deterministic fixture/event references remain unchanged.
+        // Only committed, non-replayed operation spans are eligible as observed causes.
+        var root = TraceEnvelope.Start(correlation, recorded: true);
+        var observed = new Dictionary<Guid, TraceEnvelope>();
         // Synthetic logical time, not the real execution start time.
         var epoch = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
         const int initialStock = 5;
@@ -55,13 +60,32 @@ public sealed class SyntheticScenarioController
         void Check(string name, object expected, object? observed) =>
             checks.Add(new(name, expected.ToString()!, observed?.ToString() ?? "(missing)"));
         SyntheticOrderCommand Command(string order, string operation, int seconds, FakePaymentMode mode,
-            Guid? cause = null) =>
-            new(Id(order), product, 2, Id(operation), correlation, cause, epoch.AddSeconds(seconds), mode);
+            Guid? cause = null)
+        {
+            TraceEnvelope trace;
+            if (cause is Guid prior)
+            {
+                if (!observed.TryGetValue(prior, out var parent))
+                    throw new InvalidOperationException("Synthetic cause has no observed effect.");
+                trace = parent.Child(prior);
+            }
+            else
+            {
+                // The registered run is the observed local call boundary, not a persisted event.
+                if (!TraceEnvelope.TryContinue(root.Headers()[TraceEnvelope.TraceParentHeader],
+                        correlation.ToString("D"), null, out var local) || local is null)
+                    throw new InvalidOperationException("Synthetic trace context invalid.");
+                trace = local;
+            }
+            return new(Id(order), product, 2, Id(operation), correlation, cause, epoch.AddSeconds(seconds), mode, trace);
+        }
 
         async Task Step(string name, SyntheticOrderCommand command, bool retry,
             SyntheticOrderState state, int attempts, bool replayed, int stock)
         {
             var result = retry ? await commerce.RetryAsync(command, ct) : await commerce.PlaceAsync(command, ct);
+            if (!result.Replayed && command.Trace is { } trace)
+                observed.Add(command.OperationId, trace);
             var observedStock = await commerce.ReadStockAsync(product, ct);
             steps.Add(new(name, result, observedStock));
             Check(name + "/state", state, result.State);
@@ -103,7 +127,7 @@ public sealed class SyntheticScenarioController
             // Include all state events for this isolated order; reject missing/extra or mismatched
             // correlations/causations. Only read the bounded expected count plus one extra row.
             await using var events = Query("""
-                SELECT event_id,correlation_id,causation_id,occurred_at,event_kind
+                SELECT event_id,correlation_id,causation_id,occurred_at,event_kind,trace_parent
                 FROM chronicle_gate.outbox WHERE workspace_id=@workspace AND resource_id=@order
                 ORDER BY occurred_at,event_id LIMIT 4
                 """);
@@ -120,6 +144,8 @@ public sealed class SyntheticScenarioController
                     Check(prefix + "/cause", (object?)effect.CausationId ?? "(missing)",
                         rows.IsDBNull(2) ? null : rows.GetGuid(2));
                     Check(prefix + "/kind", "StateChanged", rows.GetString(4));
+                    Check(prefix + "/traceparent", effect.Trace!.Headers()[TraceEnvelope.TraceParentHeader],
+                        rows.IsDBNull(5) ? null : rows.GetString(5));
                     Check(prefix + "/logical-time", effect.OccurredAt.UtcTicks,
                         rows.GetFieldValue<DateTimeOffset>(3).UtcTicks);
                 }
@@ -140,19 +166,19 @@ public sealed class SyntheticScenarioController
         else
         {
             var failed = Command("recoverable", "outage", 0, FakePaymentMode.Outage);
-            var recovered = Command("recoverable", "recovery", 1, FakePaymentMode.Available, failed.OperationId);
             await Step("initial-outage", failed, false, SyntheticOrderState.Pending, 1, false, 5);
+            var recovered = Command("recoverable", "recovery", 1, FakePaymentMode.Available, failed.OperationId);
             await Step("recovery", recovered, true, SyntheticOrderState.Paid, 2, false, 3);
             await Step("recovery-redelivery", recovered, true, SyntheticOrderState.Paid, 2, true, 3);
             await VerifyOrder("recovered", failed.OrderId, SyntheticOrderState.Paid, failed, recovered);
 
             var first = Command("terminal", "terminal-first", 2, FakePaymentMode.Outage);
-            var second = Command("terminal", "terminal-second", 3, FakePaymentMode.Outage, first.OperationId);
-            var third = Command("terminal", "terminal-third", 4, FakePaymentMode.Outage, second.OperationId);
-            var late = Command("terminal", "late-recovery", 5, FakePaymentMode.Available, third.OperationId);
             await Step("permanent-outage", first, false, SyntheticOrderState.Pending, 1, false, 3);
+            var second = Command("terminal", "terminal-second", 3, FakePaymentMode.Outage, first.OperationId);
             await Step("bounded-retry", second, true, SyntheticOrderState.Pending, 2, false, 3);
+            var third = Command("terminal", "terminal-third", 4, FakePaymentMode.Outage, second.OperationId);
             await Step("exhausted", third, true, SyntheticOrderState.Exhausted, 3, false, 3);
+            var late = Command("terminal", "late-recovery", 5, FakePaymentMode.Available, third.OperationId);
             await Step("late-recovery-rejected", late, true, SyntheticOrderState.Exhausted, 3, true, 3);
             await VerifyOrder("exhausted", first.OrderId, SyntheticOrderState.Exhausted, first, second, third);
         }

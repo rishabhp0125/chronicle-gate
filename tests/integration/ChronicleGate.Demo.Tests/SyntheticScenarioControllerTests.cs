@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using ChronicleGate.Demo.Commerce;
 using ChronicleGate.Outbox;
 using ChronicleGate.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Testcontainers.PostgreSql;
+using Testcontainers.RabbitMq;
 using Xunit;
 
 namespace ChronicleGate.Demo.Tests;
@@ -11,13 +13,15 @@ namespace ChronicleGate.Demo.Tests;
 public sealed class SyntheticScenarioControllerTests
 {
     [Fact]
-    public async Task RealPostgresScenariosVerifyDistinctBoundedWorkspaceFixtures()
+    public async Task RealPostgresScenariosVerifyBoundedWorkspaceFixturesAndBrokerTraceContinuation()
     {
         await using var postgres = new PostgreSqlBuilder().WithImage("postgres:17-alpine").Build();
+        await using var rabbit = new RabbitMqBuilder().WithImage("rabbitmq:4.1-management").Build();
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var ct = deadline.Token;
-        await postgres.StartAsync(ct);
+        await Task.WhenAll(postgres.StartAsync(ct), rabbit.StartAsync(ct));
         var cs = postgres.GetConnectionString();
+        var endpoint = new Uri(rabbit.GetConnectionString());
         await using var tenant = new TenantMigrationContext(
             new DbContextOptionsBuilder<TenantMigrationContext>().UseNpgsql(cs).Options);
         await tenant.Database.MigrateAsync(ct);
@@ -75,9 +79,107 @@ public sealed class SyntheticScenarioControllerTests
 
         // Independent actual database counts: the duplicate family records one event, recovery
         // two, exhaustion three. A fresh duplicate adds one; the other tenant has one only.
-        await using var tx = await setup.BeginTransactionAsync(ct);
-        Assert.Equal(7, (await new TransactionalOutbox(a).ReadBatchAsync(tx, 100, ct)).Count);
-        Assert.Single(await new TransactionalOutbox(b).ReadBatchAsync(tx, 100, ct));
-        await tx.RollbackAsync(ct);
+        IReadOnlyList<OutboxEvent> eventsA;
+        OutboxEvent eventB;
+        await using (var tx = await setup.BeginTransactionAsync(ct))
+        {
+            eventsA = await new TransactionalOutbox(a).ReadBatchAsync(tx, 100, ct);
+            Assert.Equal(7, eventsA.Count);
+            eventB = Assert.Single(await new TransactionalOutbox(b).ReadBatchAsync(tx, 100, ct));
+            await tx.RollbackAsync(ct);
+        }
+
+        var recovery = eventsA.Where(ev => ev.ResourceId == outage.Steps[0].Outcome.OrderId).ToArray();
+        var exhaustion = eventsA.Where(ev => ev.ResourceId == outage.Steps[3].Outcome.OrderId).ToArray();
+        Assert.Equal(2, recovery.Length);
+        Assert.Equal(3, exhaustion.Length);
+        Assert.Null(recovery[0].CausationId);
+        Assert.Equal(recovery[0].EventId, recovery[1].CausationId);
+        Assert.Null(exhaustion[0].CausationId);
+        Assert.Equal(exhaustion[0].EventId, exhaustion[1].CausationId);
+        Assert.Equal(exhaustion[1].EventId, exhaustion[2].CausationId);
+
+        var outageEvents = recovery.Concat(exhaustion).ToArray();
+        var outageTrace = ProducerContext(recovery[0]).TraceId;
+        var outageCorrelation = recovery[0].CorrelationId;
+        Assert.All(outageEvents, ev =>
+        {
+            Assert.Equal(OutboxEventKind.StateChanged, ev.Kind);
+            Assert.Equal(outageTrace, ProducerContext(ev).TraceId);
+            Assert.Equal(outageCorrelation, ev.CorrelationId);
+        });
+        Assert.Equal(outageEvents.Length, outageEvents.Select(ev => ProducerContext(ev).SpanId).Distinct().Count());
+
+        var duplicateEvent = Assert.Single(eventsA, ev => ev.ResourceId == duplicate.Steps[0].Outcome.OrderId);
+        var freshEvent = Assert.Single(eventsA, ev => ev.ResourceId == fresh.Steps[0].Outcome.OrderId);
+        OutboxEvent[] runEvents = [recovery[0], duplicateEvent, freshEvent, eventB];
+        Assert.Equal(runEvents.Length, runEvents.Select(ev => ProducerContext(ev).TraceId).Distinct().Count());
+        Assert.Equal(runEvents.Length, runEvents.Select(ev => ev.CorrelationId).Distinct().Count());
+
+        const string consumer = "scenarios";
+        var pumpA = new OutboxDeliveryPump(a, source, endpoint);
+        var pumpB = new OutboxDeliveryPump(b, source, endpoint);
+        foreach (var ev in eventsA)
+        {
+            Assert.Equal(DispatchResult.Published, await pumpA.DispatchOneAsync(ct));
+            await VerifyDelivery(pumpA, a, ev);
+        }
+        Assert.Equal(DispatchResult.Empty, await pumpA.DispatchOneAsync(ct));
+
+        // Replay a delivered controller event into both workspace queues.
+        var transportA = new RabbitMqOutboxTransport(a, endpoint);
+        var transportB = new RabbitMqOutboxTransport(b, endpoint);
+        await transportA.PublishAsync(recovery[1], ct);
+        Assert.Equal(BrokerDeliveryResult.Delivered, await pumpA.ConsumeOneAsync(consumer,
+            (_, _, _, _) => throw new InvalidOperationException("A duplicate must skip the effect."), ct));
+        await transportB.PublishAsync(recovery[1], ct);
+        Assert.Equal(BrokerDeliveryResult.Rejected, await pumpB.ConsumeOneAsync(consumer,
+            (_, _, _, _) => throw new InvalidOperationException("An event from another workspace must be rejected."), ct));
+
+        Assert.Equal(DispatchResult.Published, await pumpB.DispatchOneAsync(ct));
+        await VerifyDelivery(pumpB, b, eventB);
+        Assert.Equal(DispatchResult.Empty, await pumpB.DispatchOneAsync(ct));
+        Assert.Equal(eventsA.Count, await ReceiptCount(a));
+        Assert.Equal(1, await ReceiptCount(b));
+
+        async Task VerifyDelivery(OutboxDeliveryPump pump, Guid expectedWorkspace, OutboxEvent expected)
+        {
+            var effectRan = false;
+            Assert.Equal(BrokerDeliveryResult.Delivered, await pump.ConsumeOneAsync(consumer,
+                (_, workspace, ev, _) =>
+                {
+                    Assert.Equal(expectedWorkspace, workspace);
+                    Assert.Equal(expected, ev);
+                    var parent = ProducerContext(expected);
+                    Assert.True(ev.TryContinueTrace(out var child));
+                    Assert.NotNull(child);
+                    Assert.Equal(parent.TraceId, child.TraceId);
+                    Assert.Equal(parent.SpanId, child.ParentSpanId.GetValueOrDefault());
+                    Assert.NotEqual(parent.SpanId, child.SpanId);
+                    Assert.Equal(parent.TraceFlags.HasFlag(ActivityTraceFlags.Recorded), child.Recorded);
+                    Assert.Equal(expected.CorrelationId, child.CorrelationId);
+                    Assert.Equal(expected.EventId, child.CausationId);
+                    effectRan = true;
+                    return Task.CompletedTask;
+                }, ct));
+            Assert.True(effectRan);
+        }
+
+        async Task<int> ReceiptCount(Guid workspace)
+        {
+            await using var query = new NpgsqlCommand("""
+                SELECT count(*)::int FROM chronicle_gate.outbox_receipts
+                WHERE workspace_id=@workspace AND consumer_key=@consumer
+                """, setup);
+            query.Parameters.AddWithValue("workspace", workspace);
+            query.Parameters.AddWithValue("consumer", consumer);
+            return (int)(await query.ExecuteScalarAsync(ct))!;
+        }
+    }
+
+    private static ActivityContext ProducerContext(OutboxEvent ev)
+    {
+        Assert.True(ActivityContext.TryParse(ev.TraceParent, null, true, out var context));
+        return context;
     }
 }
