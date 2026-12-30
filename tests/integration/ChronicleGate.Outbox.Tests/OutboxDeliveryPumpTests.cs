@@ -1,3 +1,4 @@
+using ChronicleGate.DeveloperSdk;
 using ChronicleGate.Outbox;
 using ChronicleGate.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -32,9 +33,12 @@ public sealed class OutboxDeliveryPumpTests
         await using var seed = await source.OpenConnectionAsync(ct);
         var a = Guid.NewGuid();
         var b = Guid.NewGuid();
+        var precedingEventId = Guid.NewGuid();
+        var producer = TraceEnvelope.Start(recorded: true).Child(precedingEventId);
         var value = new OutboxEvent(Guid.NewGuid(), OutboxEventKind.StateChanged, Guid.NewGuid(),
-            Guid.NewGuid(), null, new DateTimeOffset(2026,12,27,0,0,0,TimeSpan.Zero));
-        var other = value with { ResourceId = Guid.NewGuid() };
+            producer.CorrelationId, precedingEventId, new DateTimeOffset(2026,12,27,0,0,0,TimeSpan.Zero),
+            producer.Headers()[TraceEnvelope.TraceParentHeader]);
+        var other = value with { ResourceId = Guid.NewGuid(), CausationId = null, TraceParent = null };
         await using (var setup = new NpgsqlCommand("""
             INSERT INTO chronicle_gate.workspaces VALUES (@a,'A'),(@b,'B');
             CREATE TABLE test_effects (workspace_id uuid,event_id uuid,resource_id uuid,
@@ -132,12 +136,43 @@ public sealed class OutboxDeliveryPumpTests
             }, ct));
         Assert.Equal(0, await CountAsync("SELECT count(*)::int FROM test_effects"));
         Assert.Equal(0, await CountAsync("SELECT count(*)::int FROM chronicle_gate.outbox_receipts"));
-        Assert.Equal(BrokerDeliveryResult.Delivered, await pumpA.ConsumeOneAsync("projection", Effect, ct));
+        Assert.Equal(BrokerDeliveryResult.Delivered, await pumpA.ConsumeOneAsync("projection",
+            async (tx, workspace, ev, token) =>
+            {
+                Assert.Equal(a, workspace);
+                Assert.Equal(value, ev);
+                Assert.True(ev.TryContinueTrace(out var child));
+                Assert.NotNull(child);
+                Assert.Equal(producer.TraceId, child.TraceId);
+                Assert.Equal(producer.SpanId, child.ParentSpanId.GetValueOrDefault());
+                Assert.NotEqual(producer.SpanId, child.SpanId);
+                Assert.True(child.Recorded);
+                var headers = child.Headers();
+                Assert.Equal(value.CorrelationId.ToString("D"), headers[TraceEnvelope.CorrelationHeader]);
+                Assert.Equal(value.EventId.ToString("D"), headers[TraceEnvelope.CausationHeader]);
+                await Effect(tx, workspace, ev, token);
+            }, ct));
         await transportA.PublishAsync(value, ct);
         Assert.Equal(BrokerDeliveryResult.Delivered, await pumpA.ConsumeOneAsync("projection",
             (_, _, _, _) => throw new InvalidOperationException("Duplicate must not run effect"), ct));
 
-        // A valid-looking foreign or fabricated metadata envelope is not authority to act.
+        // Change only the producer span in a well-formed traceparent on the same persisted
+        // event. A fresh consumer key makes any receipt or effect for the forgery observable.
+        var forged = value with
+        {
+            TraceParent = producer.Child(value.EventId).Headers()[TraceEnvelope.TraceParentHeader]
+        };
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            transportA.PublishAsync(value with { TraceParent = "arbitrary baggage" }, ct));
+        await transportA.PublishAsync(forged, ct);
+        Assert.Equal(BrokerDeliveryResult.Rejected, await pumpA.ConsumeOneAsync("other-projection",
+            (_, _, _, _) => throw new InvalidOperationException("Forged parent must not run effect"), ct));
+        await transportA.PublishAsync(forged, ct);
+        Assert.Equal(BrokerDeliveryResult.Rejected, await pumpA.ConsumeOneAsync("projection",
+            (_, _, _, _) => throw new InvalidOperationException("Forged duplicate must not run effect"), ct));
+        Assert.Equal(1, await CountAsync("SELECT count(*)::int FROM chronicle_gate.outbox_receipts"));
+
+        // Verify that workspace and event identity are checked against persisted metadata.
         await transportB.PublishAsync(value, ct);
         Assert.Equal(BrokerDeliveryResult.Rejected, await pumpB.ConsumeOneAsync("projection",
             (_, _, _, _) => throw new InvalidOperationException("Mismatched metadata must not run effect"), ct));
@@ -147,7 +182,15 @@ public sealed class OutboxDeliveryPumpTests
         Assert.Equal(1, await CountAsync("SELECT count(*)::int FROM test_effects"));
 
         Assert.Equal(DispatchResult.Published, await pumpB.DispatchOneAsync(ct));
-        Assert.Equal(BrokerDeliveryResult.Delivered, await pumpB.ConsumeOneAsync("projection", Effect, ct));
+        Assert.Equal(BrokerDeliveryResult.Delivered, await pumpB.ConsumeOneAsync("projection",
+            async (tx, workspace, ev, token) =>
+            {
+                Assert.Equal(b, workspace);
+                Assert.Equal(other, ev);
+                Assert.False(ev.TryContinueTrace(out var child));
+                Assert.Null(child);
+                await Effect(tx, workspace, ev, token);
+            }, ct));
         Assert.Equal(2, await CountAsync("SELECT count(*)::int FROM test_effects"));
         Assert.Equal(2, await CountAsync("SELECT count(*)::int FROM chronicle_gate.outbox_receipts"));
         Assert.Equal(BrokerDeliveryResult.Empty, await pumpA.ConsumeOneAsync("projection", Effect, ct));

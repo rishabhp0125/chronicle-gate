@@ -63,7 +63,7 @@ public sealed class OutboxDispatch
                 lease_until=statement_timestamp()+make_interval(secs=>@leaseSeconds)
             FROM candidates WHERE o.workspace_id=@workspace AND o.event_id=candidates.event_id
             RETURNING o.event_id,o.event_kind,o.resource_id,o.correlation_id,o.causation_id,o.occurred_at,
-                o.lease_token,o.lease_until,o.attempts
+                o.lease_token,o.lease_until,o.attempts,o.trace_parent
             """, connection, transaction);
         command.Parameters.AddWithValue("workspace", workspaceId);
         command.Parameters.AddWithValue("max", MaxAttempts);
@@ -76,7 +76,7 @@ public sealed class OutboxDispatch
         {
             var evt = new OutboxEvent(reader.GetGuid(0), Enum.Parse<OutboxEventKind>(reader.GetString(1)),
                 reader.GetGuid(2), reader.GetGuid(3), reader.IsDBNull(4) ? null : reader.GetGuid(4),
-                reader.GetFieldValue<DateTimeOffset>(5));
+                reader.GetFieldValue<DateTimeOffset>(5), reader.IsDBNull(9) ? null : reader.GetString(9));
             claims.Add(new OutboxClaim(evt, reader.GetGuid(6), reader.GetFieldValue<DateTimeOffset>(7), reader.GetInt32(8)));
         }
         return claims.OrderBy(x => x.Event.OccurredAt).ThenBy(x => x.Event.EventId).ToArray();

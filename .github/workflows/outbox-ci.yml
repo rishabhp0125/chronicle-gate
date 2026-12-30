@@ -3,12 +3,14 @@ on:
   push:
     paths:
       - 'packages/outbox/**'
+      - 'packages/developer-sdk/**'
       - 'packages/persistence/**'
       - 'tests/integration/ChronicleGate.Outbox.Tests/**'
       - '.github/workflows/outbox-ci.yml'
   pull_request:
     paths:
       - 'packages/outbox/**'
+      - 'packages/developer-sdk/**'
       - 'packages/persistence/**'
       - 'tests/integration/ChronicleGate.Outbox.Tests/**'
       - '.github/workflows/outbox-ci.yml'
