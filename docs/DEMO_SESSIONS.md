@@ -52,7 +52,8 @@ storage cap.
 ## Empty-workspace retention (CG-17b)
 
 Trusted internal maintenance can call CleanupExpiredEmptyWorkspacesAsync; it is
-not an HTTP route, scheduler or automatic admission side effect. It shares the
+not an HTTP route or automatic admission side effect. The optional background
+worker uses the managed-workspace cleanup described below. The empty-workspace method shares the
 admission lock, inspects at most 64 expired eligible leases, skips busy candidate
 rows, and removes at most eight per call. An explicit issuance provenance marker
 and expected synthetic workspace name are required. Expiration and the rolling
@@ -157,10 +158,26 @@ Trusted internal maintenance may call CleanupExpiredManagedWorkspacesAsync
 to retire only the known scenario run rows before deleting the eligible
 service-managed expired workspace/session pair. Unknown dependencies cause all
 candidate deletions to roll back; unsafe cascading/deferred/unvalidated foreign
-keys or custom triggers/rules on any of the three tables abort. No automatic
-maintenance or public delete route is introduced. Empty-only maintenance still
-retains any runs. Broader instrumented trace lifecycle, automated maintenance and
-production hosting remain pending.
+keys or custom triggers/rules on any of the three tables abort. No public delete
+route is introduced. Empty-only maintenance still retains any runs. Broader
+instrumented trace lifecycle and production hosting remain pending.
+
+## Optional gateway retention worker
+
+The internal gateway worker is disabled unless both
+`ChronicleGate:Demo:EnableAnonymousSessions=true` and
+`ChronicleGate:Demo:EnableAnonymousRetention=true` are explicitly configured
+with a valid server-only `ChronicleGate:Demo:AnonymousPostgres` connection.
+It performs one bounded `CleanupExpiredManagedWorkspacesAsync` sweep on
+background start, then waits 60 seconds after each pass before the next.
+Each pass has an eight-second deadline. Failure logging is generic and does
+not include credentials or workspace details.
+
+The worker uses the existing database lock, provenance checks and cleanup
+caps. Unknown dependencies continue to retain the affected workspace. It adds
+no public route, migration, external scheduler or keep-alive. It stops when
+the gateway host sleeps or is off, so retention depends on host availability.
+This describes the optional implementation and makes no hosted deployment claim.
 
 ## Observed in-process execution trace (CG-07/09)
 

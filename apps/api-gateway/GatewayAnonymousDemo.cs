@@ -38,6 +38,13 @@ public sealed class GatewayAnonymousDemo : IDisposable
         catch (ArgumentException) { return new(null); }
     }
 
+    internal bool RetentionAvailable => sessions is not null;
+
+    // Trusted host-only maintenance. Never reachable from an HTTP route.
+    internal Task<DemoRetentionResult> RetireExpiredAsync(CancellationToken ct) =>
+        sessions is null ? throw new InvalidOperationException("Anonymous retention is unavailable.") :
+            sessions.CleanupExpiredManagedWorkspacesAsync(ct);
+
     public void Dispose() => database?.Dispose();
 
     internal async Task<IResult> HandleAsync(HttpContext context, string operation, CancellationToken ct)
@@ -130,6 +137,9 @@ public static class GatewayAnonymousDemoEndpoints
     public static IServiceCollection AddGatewayAnonymousDemo(this IServiceCollection services, IConfiguration config)
     {
         services.AddSingleton(_ => GatewayAnonymousDemo.FromConfiguration(config));
+        if (bool.TryParse(config["ChronicleGate:Demo:EnableAnonymousSessions"], out var demoEnabled) && demoEnabled &&
+            bool.TryParse(config["ChronicleGate:Demo:EnableAnonymousRetention"], out var retentionEnabled) && retentionEnabled)
+            services.AddHostedService<AnonymousRetentionWorker>();
         services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = 429;
