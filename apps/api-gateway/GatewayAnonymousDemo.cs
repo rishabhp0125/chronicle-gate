@@ -3,6 +3,7 @@ using ChronicleGate.Demo.PolicyScenarios;
 using ChronicleGate.Replay;
 using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -15,6 +16,9 @@ public sealed class GatewayAnonymousDemo : IDisposable
     private static readonly JsonSerializerOptions FixtureJson = new(JsonSerializerDefaults.Web);
     private readonly NpgsqlDataSource? database;
     private readonly AnonymousDemoSessions? sessions;
+    private readonly SemaphoreSlim readinessGate = new(1, 1);
+    private long lastProbe;
+    private bool probed, ready;
     private GatewayAnonymousDemo(NpgsqlDataSource? source)
     {
         database = source;
@@ -45,7 +49,41 @@ public sealed class GatewayAnonymousDemo : IDisposable
         sessions is null ? throw new InvalidOperationException("Anonymous retention is unavailable.") :
             sessions.CleanupExpiredManagedWorkspacesAsync(ct);
 
-    public void Dispose() => database?.Dispose();
+    // Bounded single-flight read-only probe through the existing pool.
+    internal async Task<bool> ReadyAsync(CancellationToken ct)
+    {
+        if (database is null || !readinessGate.Wait(0)) return false;
+        try
+        {
+            if (probed && Stopwatch.GetElapsedTime(lastProbe) < TimeSpan.FromSeconds(5))
+                return ready;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(3));
+            try
+            {
+                await using var connection = await database.OpenConnectionAsync(deadline.Token);
+                await using var command = new NpgsqlCommand("""
+                    SELECT w.workspace_id, d.session_id, d.retention_managed, r.run_id, r.payload
+                    FROM chronicle_gate.workspaces w
+                    CROSS JOIN chronicle_gate.anonymous_demo_sessions d
+                    CROSS JOIN chronicle_gate.anonymous_scenario_runs r LIMIT 0
+                    """, connection);
+                await using var reader = await command.ExecuteReaderAsync(deadline.Token);
+                ready = true;
+            }
+            catch (Exception) { ready = false; } // No database details.
+            lastProbe = Stopwatch.GetTimestamp();
+            probed = true;
+            return ready;
+        }
+        finally { readinessGate.Release(); }
+    }
+
+    public void Dispose()
+    {
+        database?.Dispose();
+        readinessGate.Dispose();
+    }
 
     internal async Task<IResult> HandleAsync(HttpContext context, string operation, CancellationToken ct)
     {
