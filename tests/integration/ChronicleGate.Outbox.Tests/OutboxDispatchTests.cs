@@ -1,3 +1,4 @@
+using ChronicleGate.DeveloperSdk;
 using ChronicleGate.Outbox;
 using ChronicleGate.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -164,6 +165,50 @@ public sealed class OutboxDispatchTests
                 new OutboxDispatch(Guid.NewGuid()).TryRecordReceiptAsync(t,evt.EventId,"projector"));
             Assert.Equal(PostgresErrorCodes.ForeignKeyViolation,missing.SqlState);
             await t.RollbackAsync();
+        }
+        // Upgrade a real pre-consumer-trace receipt on a traced producer. The old
+        // receipt remains unknown; replay never fabricates historical evidence.
+        await migration.GetService<IMigrator>().MigrateAsync("20261230000100_OutboxTrace");
+        var legacyProducer = TraceEnvelope.Start();
+        var legacy = evt with { EventId = Guid.NewGuid(), CorrelationId = legacyProducer.CorrelationId,
+            TraceParent = legacyProducer.Headers()[TraceEnvelope.TraceParentHeader] };
+        await using (var t = await first.BeginTransactionAsync())
+        {
+            Assert.True(await new TransactionalOutbox(a).AppendAsync(t, legacy));
+            await using var old = new NpgsqlCommand("""
+                INSERT INTO chronicle_gate.outbox_receipts (workspace_id,event_id,consumer_key)
+                VALUES (@w,@e,'old-consumer')
+                """, first, t);
+            old.Parameters.AddWithValue("w",a);
+            old.Parameters.AddWithValue("e",legacy.EventId);
+            Assert.Equal(1,await old.ExecuteNonQueryAsync());
+            await t.CommitAsync();
+        }
+        await migration.Database.MigrateAsync();
+        Assert.Contains("20261230000200_OutboxReceiptTrace", await migration.Database.GetAppliedMigrationsAsync());
+        await using (var t = await first.BeginTransactionAsync())
+        {
+            Assert.False(await dispatchA.TryRecordReceiptAsync(t,legacy.EventId,"old-consumer"));
+            Assert.True(await dispatchA.TryRecordReceiptAsync(t,legacy.EventId,"new-consumer"));
+            await using var probe = new NpgsqlCommand("""
+                SELECT consumer_key,consumer_trace_parent FROM chronicle_gate.outbox_receipts
+                WHERE workspace_id=@w AND event_id=@e ORDER BY consumer_key
+                """,first,t);
+            probe.Parameters.AddWithValue("w",a);
+            probe.Parameters.AddWithValue("e",legacy.EventId);
+            await using (var rows = await probe.ExecuteReaderAsync())
+            {
+                Assert.True(await rows.ReadAsync());
+                Assert.Equal("new-consumer",rows.GetString(0));
+                var child = rows.GetString(1);
+                Assert.StartsWith("00-" + legacyProducer.TraceId.ToHexString() + "-",child);
+                Assert.NotEqual(legacy.TraceParent,child);
+                Assert.True(await rows.ReadAsync());
+                Assert.Equal("old-consumer",rows.GetString(0));
+                Assert.True(rows.IsDBNull(1));
+                Assert.False(await rows.ReadAsync());
+            }
+            await t.CommitAsync();
         }
         await migration.GetService<IMigrator>().MigrateAsync("20261226000100_InitialOutbox");
         await migration.Database.MigrateAsync();
