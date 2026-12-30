@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ChronicleGate.DeveloperSdk;
 using ChronicleGate.Outbox;
 using ChronicleGate.Persistence;
@@ -124,6 +125,30 @@ public sealed class OutboxDeliveryPumpTests
             return (int)(await command.ExecuteScalarAsync(ct))!;
         }
 
+        async Task<(string? TraceParent, DateTimeOffset ReceivedAt)> ReadReceiptAsync(
+            Guid workspace, OutboxEvent ev)
+        {
+            await using var command = new NpgsqlCommand("""
+                SELECT r.consumer_trace_parent, r.received_at, r.event_id,
+                       o.trace_parent, o.correlation_id, o.causation_id
+                FROM chronicle_gate.outbox_receipts r
+                JOIN chronicle_gate.outbox o USING (workspace_id, event_id)
+                WHERE r.workspace_id=@workspace AND r.event_id=@event AND r.consumer_key='projection'
+                """, seed);
+            command.Parameters.AddWithValue("workspace", workspace);
+            command.Parameters.AddWithValue("event", ev.EventId);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct));
+            var receipt = (reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.GetFieldValue<DateTimeOffset>(1));
+            Assert.Equal(ev.EventId, reader.GetGuid(2)); // Consumer causation reference.
+            Assert.Equal(ev.TraceParent, reader.IsDBNull(3) ? null : reader.GetString(3));
+            Assert.Equal(ev.CorrelationId, reader.GetGuid(4));
+            Assert.Equal(ev.CausationId, reader.IsDBNull(5) ? (Guid?)null : reader.GetGuid(5));
+            Assert.False(await reader.ReadAsync(ct));
+            return receipt;
+        }
+
         // Event ID receipt and effect roll back together on failure, so broker redelivery
         // can execute precisely one durable database effect when the next invocation succeeds.
         await Assert.ThrowsAsync<InvalidOperationException>(() => pumpA.ConsumeOneAsync("projection",
@@ -152,9 +177,17 @@ public sealed class OutboxDeliveryPumpTests
                 Assert.Equal(value.EventId.ToString("D"), headers[TraceEnvelope.CausationHeader]);
                 await Effect(tx, workspace, ev, token);
             }, ct));
+        var firstReceipt = await ReadReceiptAsync(a, value);
+        Assert.True(ActivityContext.TryParse(firstReceipt.TraceParent, null, out var consumer));
+        Assert.Equal(producer.TraceId, consumer.TraceId);
+        Assert.NotEqual(default(ActivitySpanId), consumer.SpanId);
+        Assert.NotEqual(producer.SpanId, consumer.SpanId);
+        Assert.Equal(ActivityTraceFlags.Recorded, consumer.TraceFlags);
+
         await transportA.PublishAsync(value, ct);
         Assert.Equal(BrokerDeliveryResult.Delivered, await pumpA.ConsumeOneAsync("projection",
             (_, _, _, _) => throw new InvalidOperationException("Duplicate must not run effect"), ct));
+        Assert.Equal(firstReceipt, await ReadReceiptAsync(a, value));
 
         // Change only the producer span in a well-formed traceparent on the same persisted
         // event. A fresh consumer key makes any receipt or effect for the forgery observable.
@@ -171,6 +204,7 @@ public sealed class OutboxDeliveryPumpTests
         Assert.Equal(BrokerDeliveryResult.Rejected, await pumpA.ConsumeOneAsync("projection",
             (_, _, _, _) => throw new InvalidOperationException("Forged duplicate must not run effect"), ct));
         Assert.Equal(1, await CountAsync("SELECT count(*)::int FROM chronicle_gate.outbox_receipts"));
+        Assert.Equal(firstReceipt, await ReadReceiptAsync(a, value));
 
         // Verify that workspace and event identity are checked against persisted metadata.
         await transportB.PublishAsync(value, ct);
@@ -193,6 +227,8 @@ public sealed class OutboxDeliveryPumpTests
             }, ct));
         Assert.Equal(2, await CountAsync("SELECT count(*)::int FROM test_effects"));
         Assert.Equal(2, await CountAsync("SELECT count(*)::int FROM chronicle_gate.outbox_receipts"));
+        Assert.Null((await ReadReceiptAsync(b, other)).TraceParent);
+        Assert.Equal(firstReceipt, await ReadReceiptAsync(a, value));
         Assert.Equal(BrokerDeliveryResult.Empty, await pumpA.ConsumeOneAsync("projection", Effect, ct));
         Assert.Equal(BrokerDeliveryResult.Empty, await pumpB.ConsumeOneAsync("projection", Effect, ct));
 

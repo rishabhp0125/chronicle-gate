@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Npgsql;
 
 namespace ChronicleGate.Outbox;
@@ -127,6 +128,8 @@ public sealed class OutboxDispatch
 
     // A receiver records a receipt and its database-only effects in the same
     // caller transaction. A returned false means replay/no-op for that consumer.
+    // The child trace is derived only from the persisted producer row in that same
+    // workspace. The receipt key is also the observed causal event reference.
     public async Task<bool> TryRecordReceiptAsync(NpgsqlTransaction transaction, Guid eventId, string consumerKey,
         CancellationToken cancellationToken = default)
     {
@@ -135,13 +138,27 @@ public sealed class OutboxDispatch
             consumerKey.Any(c => !(c is >= 'a' and <= 'z' or >= '0' and <= '9' or ':' or '-' or '_')))
             throw new ArgumentException("A bounded consumer key is required.", nameof(consumerKey));
         await using var command = new NpgsqlCommand("""
-            INSERT INTO chronicle_gate.outbox_receipts (workspace_id,event_id,consumer_key)
-            VALUES (@workspace,@event,@consumer)
+            INSERT INTO chronicle_gate.outbox_receipts
+                (workspace_id,event_id,consumer_key,consumer_trace_parent)
+            VALUES (@workspace,@event,@consumer,(
+                SELECT CASE WHEN trace_parent IS NULL THEN NULL ELSE
+                    substring(trace_parent from 1 for 36) ||
+                    CASE WHEN substring(trace_parent from 37 for 16) = @span THEN
+                        substring(@span from 1 for 15) ||
+                        CASE WHEN right(@span,1) = '1' THEN '2' ELSE '1' END
+                    ELSE @span END ||
+                    substring(trace_parent from 53 for 3) END
+                FROM chronicle_gate.outbox
+                WHERE workspace_id=@workspace AND event_id=@event
+            ))
             ON CONFLICT (workspace_id,event_id,consumer_key) DO NOTHING
             """, GetConnection(transaction), transaction);
         command.Parameters.AddWithValue("workspace", workspaceId);
         command.Parameters.AddWithValue("event", eventId);
         command.Parameters.AddWithValue("consumer", consumerKey);
+        // Canonical version-00 traceparent is constrained by OutboxTraceMigration.
+        // Only a fresh local span is new; trace id and flags are copied unchanged.
+        command.Parameters.AddWithValue("span", ActivitySpanId.CreateRandom().ToHexString());
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
