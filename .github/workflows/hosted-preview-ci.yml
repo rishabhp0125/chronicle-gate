@@ -1,0 +1,42 @@
+name: Hosted preview container acceptance
+on:
+  push:
+    paths:
+      - 'infrastructure/docker/**'
+      - 'apps/**'
+      - 'packages/**'
+      - 'services/**'
+      - 'demo/**'
+      - 'tests/e2e/**'
+      - '.github/workflows/hosted-preview-ci.yml'
+  pull_request:
+    paths:
+      - 'infrastructure/docker/**'
+      - 'apps/**'
+      - 'packages/**'
+      - 'services/**'
+      - 'demo/**'
+      - 'tests/e2e/**'
+      - '.github/workflows/hosted-preview-ci.yml'
+permissions:
+  contents: read
+jobs:
+  hosted-preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install locked browser dependencies
+        working-directory: tests/e2e
+        run: |
+          npm ci
+          npm audit --audit-level=high
+          npx --no-install playwright install --with-deps chromium
+      - name: Test real hosted image, TLS, least privilege and browser journey
+        run: bash tests/e2e/run-hosted-preview.sh
