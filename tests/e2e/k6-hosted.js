@@ -156,37 +156,36 @@ export default function () {
 }
 
 
-// k6 v2's official machine-readable end-of-test schema (summary/1.0.0).
-// Explicit projection: never emit raw metrics, checks, config or dynamic tags.
+// The pinned k6 release still supports the legacy handleSummary object. The
+// runner explicitly selects that contract; it differs from the exported JSON
+// schema. Project numeric values only; never emit raw metrics or dynamic tags.
 export function handleSummary(data) {
-  const results = data && data.results;
-  const metrics = results && Array.isArray(results.metrics) ? results.metrics : [];
-  const checks = results && results.checks && Array.isArray(results.checks.metrics) ? results.checks.metrics : [];
-  const values = (items, key) => {
-    const item = items.find(x => x.name === key);
-    return item && item.values ? item.values : {};
-  };
+  const metrics = data && data.metrics;
+  const values = key => (metrics && metrics[key] && metrics[key].values) || {};
   const number = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
   const latency = key => {
-    const valuesForKey = values(metrics, key);
-    return { avg_ms: number(valuesForKey.avg), p95_ms: number(valuesForKey['p(95)']), max_ms: number(valuesForKey.max) };
+    const v = values(key);
+    return { avg_ms: number(v.avg), p95_ms: number(v['p(95)']), max_ms: number(v.max) };
   };
-  const requests = number(values(metrics, 'http_reqs').count);
-  const duration = number(data && data.config && data.config.duration);
+  const requests = number(values('http_reqs').count);
+  const durationMs = number(data && data.state && data.state.testRunDurationMs);
+  const duration = durationMs === null ? null : durationMs / 1000;
+  const checksPassed = number(values('checks').passes);
+  const checksFailed = number(values('checks').fails);
   const summary = {
     duration_s: duration,
     requests,
     requests_per_s: requests !== null && duration > 0 ? number(requests / duration) : null,
-    iterations: number(values(metrics, 'iterations').count),
-    checks_total: number(values(checks, 'checks_total').count),
-    checks_passed: number(values(checks, 'checks_succeeded').matches),
-    checks_failed: number(values(checks, 'checks_failed').matches),
-    http_errors: number(values(metrics, 'http_req_failed').matches),
-    http_error_rate: number(values(metrics, 'http_req_failed').rate),
+    iterations: number(values('iterations').count),
+    checks_total: checksPassed !== null && checksFailed !== null ? checksPassed + checksFailed : null,
+    checks_passed: checksPassed,
+    checks_failed: checksFailed,
+    http_errors: number(values('http_req_failed').passes),
+    http_error_rate: number(values('http_req_failed').rate),
     http: latency('http_req_duration'),
-    policy: { samples: number(values(metrics, 'cg_policy_samples').count), ...latency('cg_policy_latency') },
-    order: { samples: number(values(metrics, 'cg_order_samples').count), ...latency('cg_order_latency') },
-    saved_run: { samples: number(values(metrics, 'cg_saved_samples').count), ...latency('cg_saved_latency') },
+    policy: { samples: number(values('cg_policy_samples').count), ...latency('cg_policy_latency') },
+    order: { samples: number(values('cg_order_samples').count), ...latency('cg_order_latency') },
+    saved_run: { samples: number(values('cg_saved_samples').count), ...latency('cg_saved_latency') },
   };
   return { stdout: 'CG_BENCHMARK ' + JSON.stringify(summary) + '\n' };
 }

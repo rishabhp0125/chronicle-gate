@@ -333,7 +333,7 @@ for trial in 1 2; do
   # Do not inherit any disposable database credentials or user-supplied k6 options.
   # Go uses the ephemeral CA via SSL_CERT_FILE; no TLS bypass, external target or cloud output.
   if ! env -i PATH="$PATH" HOME="$tmp" SSL_CERT_FILE="$tmp/ca.crt" CG_E2E_ORIGIN="$origin" K6_NO_USAGE_REPORT=true \
-      k6 run --quiet --no-usage-report --insecure-skip-tls-verify=false tests/e2e/k6-hosted.js >"$tmp/k6-$trial.log" 2>&1; then
+      k6 run --quiet --no-usage-report --new-machine-readable-summary=false --insecure-skip-tls-verify=false tests/e2e/k6-hosted.js >"$tmp/k6-$trial.log" 2>&1; then
     # The script emits a fixed numeric summary; raw request output stays private.
     grep -E '^CG_BENCHMARK ' "$tmp/k6-$trial.log" || true
     fail "Bounded hosted benchmark trial $trial failed (private output withheld)."
@@ -366,7 +366,7 @@ def numeric(value):
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 assert all(numeric(data[key]) for key in (
     "duration_s", "requests", "requests_per_s", "iterations", "checks_total",
-    "checks_passed", "checks_failed", "http_errors", "http_error_rate"))
+    "checks_passed", "checks_failed", "http_errors", "http_error_rate")), "Missing numeric aggregate fields: " + ", ".join(key for key in ("duration_s", "requests", "requests_per_s", "iterations", "checks_total", "checks_passed", "checks_failed", "http_errors", "http_error_rate") if not numeric(data[key]))
 assert data["duration_s"] > 0 and data["requests"] == 12 and data["iterations"] == 2
 assert data["checks_total"] == data["checks_passed"] > 0 and data["checks_failed"] == data["http_errors"] == data["http_error_rate"] == 0
 for key, count in (("http", None), ("policy", 1), ("order", 1), ("saved_run", 2)):
