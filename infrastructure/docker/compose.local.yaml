@@ -34,7 +34,9 @@ services:
       retries: 20
     mem_limit: 512m
   broker:
-    image: rabbitmq:4.3.9-alpine
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/RabbitMq.Dockerfile
     environment:
       RABBITMQ_DEFAULT_USER: chronicle_gate
       RABBITMQ_DEFAULT_PASS: ${CG_RABBITMQ_PASSWORD:?Set CG_RABBITMQ_PASSWORD}
@@ -47,8 +49,10 @@ services:
       retries: 20
     mem_limit: 768m
   cache:
-    image: redis:7.4.12-bookworm
-    user: "999:999"
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Redis.Dockerfile
+    user: "999:1000"
     environment:
       REDIS_PASSWORD: ${CG_REDIS_PASSWORD:?Set CG_REDIS_PASSWORD}
     command:

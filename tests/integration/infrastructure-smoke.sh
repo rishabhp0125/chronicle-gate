@@ -109,7 +109,7 @@ assert_private_dependencies
   awk -v uid="$uid" -v gid="$gid" '"'"'/^Uid:/ {u=($2==uid && $3==uid && $4==uid && $5==uid)} /^Gid:/ {g=($2==gid && $3==gid && $4==gid && $5==gid)} END {exit !(u && g)}'"'"' /proc/1/status
 '
 "${local_compose[@]}" exec -T cache sh -ec '
-  awk '"'"'/^Uid:/ {u=($2==999 && $3==999 && $4==999 && $5==999)} /^Gid:/ {g=($2==999 && $3==999 && $4==999 && $5==999)} END {exit !(u && g)}'"'"' /proc/1/status
+  awk '"'"'/^Uid:/ {u=($2==999 && $3==999 && $4==999 && $5==999)} /^Gid:/ {g=($2==1000 && $3==1000 && $4==1000 && $5==1000)} END {exit !(u && g)}'"'"' /proc/1/status
 '
 # Test actual PostgreSQL persisted data and reentry into the privilege-drop path.
 pg_sql() {
