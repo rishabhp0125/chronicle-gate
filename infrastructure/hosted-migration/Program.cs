@@ -91,9 +91,10 @@ try
         stage = "migration history verification";
         await CheckHistory(tenant, true, ct);
         await CheckHistory(demo, true, ct);
-        stage = "scoped grants and effective privilege verification";
+        stage = "scoped grants";
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await Run(connection, HostedSql.Grants, transaction, ct);
+        stage = "effective privilege verification";
         await Run(connection, HostedSql.Verify, transaction, ct);
         await transaction.CommitAsync(ct);
     }
