@@ -3,7 +3,6 @@
 set -euo pipefail
 umask 077
 
-repo="$(pwd -P)"
 tmp="$(mktemp -d)"
 prefix="cg-preview-$(openssl rand -hex 6)"
 network="$prefix-net"
@@ -59,6 +58,7 @@ docker network create --subnet 192.0.2.0/24 "$network" >/dev/null
 
 export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 export CG_HOSTED_RUNTIME_PASSWORD="$(openssl rand -hex 24)"
+export CG_HOSTED_MIGRATOR_PASSWORD="$(openssl rand -hex 24)"
 # Stage the database key with PostgreSQL ownership and private permissions before dropping root.
 docker run -d --name "$db" --network "$network" -p 127.0.0.1::5432 \
   -e POSTGRES_PASSWORD -e POSTGRES_USER=cg_hosted_admin -e POSTGRES_DB=cg_hosted \
@@ -77,7 +77,7 @@ docker run -d --name "$db" --network "$network" -p 127.0.0.1::5432 \
 
 admin_psql() {
   PGPASSWORD="$POSTGRES_PASSWORD" docker exec -i -e PGPASSWORD -e PGSSLMODE=verify-full \
-    -e PGSSLROOTCERT=/smoke-ca.crt -e CG_HOSTED_RUNTIME_PASSWORD "$db" \
+    -e PGSSLROOTCERT=/smoke-ca.crt -e CG_HOSTED_RUNTIME_PASSWORD -e CG_HOSTED_MIGRATOR_PASSWORD "$db" \
     psql --no-psqlrc --host 127.0.0.1 --username cg_hosted_admin --dbname cg_hosted \
     --set ON_ERROR_STOP=1 "$@"
 }
@@ -96,10 +96,14 @@ if PGPASSWORD="$POSTGRES_PASSWORD" docker exec -e PGPASSWORD -e PGSSLMODE=disabl
   fail 'Disposable PostgreSQL accepted a plaintext TCP connection.'
 fi
 
-admin_psql >"$tmp/role.log" 2>&1 <<'SQL' || fail 'Could not create the disposable runtime role.'
+admin_psql >"$tmp/role.log" 2>&1 <<'SQL' || fail 'Could not prepare disposable migration and runtime roles.'
 \getenv runtime_password CG_HOSTED_RUNTIME_PASSWORD
-CREATE ROLE cg_hosted_runtime LOGIN PASSWORD :'runtime_password';
-GRANT CONNECT ON DATABASE cg_hosted TO cg_hosted_runtime;
+\getenv migrator_password CG_HOSTED_MIGRATOR_PASSWORD
+CREATE ROLE cg_hosted_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'migrator_password';
+CREATE ROLE cg_hosted_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'runtime_password';
+GRANT CONNECT ON DATABASE cg_hosted TO cg_hosted_migrator, cg_hosted_runtime;
+GRANT CREATE ON DATABASE cg_hosted TO cg_hosted_migrator;
+GRANT USAGE, CREATE ON SCHEMA public TO cg_hosted_migrator;
 SQL
 
 runtime_connection="Host=$db;Database=cg_hosted;Username=cg_hosted_runtime;Password=$CG_HOSTED_RUNTIME_PASSWORD"
@@ -153,45 +157,91 @@ wait_for_status() {
 wait_for_status 200 "$direct/health/live"
 wait_for_status 503 "$origin/health/ready"
 
-# Use the same two migrations as the regular browser bootstrap, over verified TLS.
-mkdir "$tmp/bootstrap"
-cat > "$tmp/bootstrap/Bootstrap.csproj" <<'PROJECT'
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-  </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="$(ChronicleGateRepo)/packages/persistence/ChronicleGate.Persistence.csproj" />
-    <ProjectReference Include="$(ChronicleGateRepo)/services/demo-sessions/ChronicleGate.DemoSessions.csproj" />
-  </ItemGroup>
-</Project>
-PROJECT
-cat > "$tmp/bootstrap/Program.cs" <<'CSHARP'
-using ChronicleGate.DemoSessions;
-using ChronicleGate.Persistence;
-using Microsoft.EntityFrameworkCore;
+# Execute the real separately owned migration tool; no admin credentials enter it or the gateway.
+migration_project=infrastructure/hosted-migration/HostedMigration.csproj
+env -u POSTGRES_PASSWORD -u CG_HOSTED_RUNTIME_PASSWORD -u CG_HOSTED_MIGRATOR_PASSWORD \
+  -u ChronicleGate__Demo__AnonymousPostgres dotnet build "$migration_project" -c Release >"$tmp/migration-build.log" 2>&1 ||
+  fail 'Hosted migration tool could not build.'
+migration_tool() {
+  env -u POSTGRES_PASSWORD -u CG_HOSTED_RUNTIME_PASSWORD -u CG_HOSTED_MIGRATOR_PASSWORD \
+    -u ChronicleGate__Demo__AnonymousPostgres dotnet run --no-build --project "$migration_project" -c Release -- "$@"
+}
+# The reviewable plan must be available without credentials or access to PostgreSQL.
+env -u CG_HOSTED_MIGRATION_POSTGRES -u CG_HOSTED_EXPECTED_HOST \
+  -u CG_HOSTED_EXPECTED_DATABASE -u CG_HOSTED_MIGRATION_APPROVED \
+  -u POSTGRES_PASSWORD -u CG_HOSTED_RUNTIME_PASSWORD -u CG_HOSTED_MIGRATOR_PASSWORD \
+  -u ChronicleGate__Demo__AnonymousPostgres dotnet run --no-build --project "$migration_project" -c Release -- plan \
+  >"$tmp/migration-plan.sql" 2>"$tmp/migration-plan.log" ||
+  fail 'Offline migration plan failed.'
+for item in '__EFMigrationsHistory' '__CGDemoSessionMigrations' 'anonymous_demo_sessions' 'anonymous_scenario_runs' 'cg_hosted_runtime'; do
+  grep -Fq -- "$item" "$tmp/migration-plan.sql" || fail 'Offline migration plan omitted an expected migration or grant.'
+done
 
-var connection = Environment.GetEnvironmentVariable("CG_HOSTED_BOOTSTRAP_POSTGRES")
-    ?? throw new InvalidOperationException("Missing disposable database configuration.");
-await using var tenant = new TenantMigrationContext(
-    new DbContextOptionsBuilder<TenantMigrationContext>().UseNpgsql(connection).Options);
-await tenant.Database.MigrateAsync();
-await using var demo = new DemoSessionMigrationContext(DemoSessionMigrationContext.CreateOptions(connection));
-await demo.Database.MigrateAsync();
-CSHARP
 db_endpoint="$(docker port "$db" 5432/tcp)"
-CG_HOSTED_BOOTSTRAP_POSTGRES="Host=127.0.0.1;Port=${db_endpoint##*:};Database=cg_hosted;Username=cg_hosted_admin;Password=$POSTGRES_PASSWORD;SSL Mode=VerifyFull;Root Certificate=$tmp/ca.crt" \
-  ChronicleGateRepo="$repo" dotnet run --project "$tmp/bootstrap/Bootstrap.csproj" -c Release \
-  >"$tmp/bootstrap.log" 2>&1 || fail 'Disposable hosted database migrations failed.'
+export CG_HOSTED_EXPECTED_HOST=127.0.0.1
+export CG_HOSTED_EXPECTED_DATABASE=cg_hosted
+migrator_connection="Host=127.0.0.1;Port=${db_endpoint##*:};Database=cg_hosted;Username=cg_hosted_migrator;Password=$CG_HOSTED_MIGRATOR_PASSWORD"
+export CG_HOSTED_MIGRATION_POSTGRES="$migrator_connection;SSL Mode=VerifyFull;Root Certificate=$tmp/ca.crt"
 
-admin_psql >"$tmp/grants.log" 2>&1 <<'SQL' || fail 'Could not grant disposable runtime access.'
-GRANT USAGE ON SCHEMA chronicle_gate TO cg_hosted_runtime;
-GRANT SELECT, INSERT, DELETE ON chronicle_gate.workspaces TO cg_hosted_runtime;
-GRANT SELECT, INSERT, UPDATE, DELETE ON chronicle_gate.anonymous_demo_sessions TO cg_hosted_runtime;
-GRANT SELECT, INSERT, DELETE ON chronicle_gate.anonymous_scenario_runs TO cg_hosted_runtime;
-SQL
+# Reject mistakes and unsafe modes before allowing the first application.
+if CG_HOSTED_MIGRATION_APPROVED=NO migration_tool apply >"$tmp/no-approval.log" 2>&1; then
+  fail 'Migration tool accepted apply without explicit approval.'
+fi
+if CG_HOSTED_EXPECTED_HOST=wrong.invalid CG_HOSTED_MIGRATION_APPROVED=YES \
+    migration_tool apply >"$tmp/wrong-host.log" 2>&1; then
+  fail 'Migration tool accepted a mismatched target host.'
+fi
+if CG_HOSTED_EXPECTED_DATABASE=wrong_database CG_HOSTED_MIGRATION_APPROVED=YES \
+    migration_tool apply >"$tmp/wrong-db.log" 2>&1; then
+  fail 'Migration tool accepted a mismatched target database.'
+fi
+if CG_HOSTED_MIGRATION_POSTGRES="$migrator_connection;SSL Mode=Require" \
+    CG_HOSTED_MIGRATION_APPROVED=YES migration_tool apply >"$tmp/wrong-tls.log" 2>&1; then
+  fail 'Migration tool accepted non-verifying TLS.'
+fi
+if CG_HOSTED_MIGRATION_POSTGRES="$migrator_connection;SSL Mode=VerifyFull;Root Certificate=$tmp/$proxy.crt" \
+    CG_HOSTED_MIGRATION_APPROVED=YES migration_tool apply >"$tmp/wrong-ca.log" 2>&1; then
+  fail 'Migration tool accepted the wrong database trust anchor.'
+fi
+# PostgreSQL role checks must use the authenticated role, not administrator credentials.
+runtime_host_connection="Host=127.0.0.1;Port=${db_endpoint##*:};Database=cg_hosted;Username=cg_hosted_runtime;Password=$CG_HOSTED_RUNTIME_PASSWORD"
+if CG_HOSTED_MIGRATION_POSTGRES="$runtime_host_connection;SSL Mode=VerifyFull;Root Certificate=$tmp/ca.crt" \
+    CG_HOSTED_MIGRATION_APPROVED=YES migration_tool apply >"$tmp/wrong-role.log" 2>&1; then
+  fail 'Migration tool accepted the runtime role for migration.'
+fi
+
+# A failed apply must not have created any tables.
+premature_tables="$(admin_psql --tuples-only --no-align --command "
+  SELECT count(*) FROM pg_tables WHERE schemaname = 'chronicle_gate'
+    OR (schemaname = 'public' AND tablename IN ('__EFMigrationsHistory','__CGDemoSessionMigrations'))")"
+[[ "$premature_tables" == 0 ]] || fail 'A rejected apply unexpectedly created migrated tables.'
+
+CG_HOSTED_MIGRATION_APPROVED=YES migration_tool apply >"$tmp/migration-apply.log" 2>&1 ||
+  { grep -E '^Hosted migration stopped at [a-zA-Z -]+[.]' "$tmp/migration-apply.log" >&2 || true; fail 'Separate migration role could not apply schema and grants.'; }
+CG_HOSTED_MIGRATION_APPROVED=YES migration_tool apply >"$tmp/migration-repeat.log" 2>&1 ||
+  { grep -E '^Hosted migration stopped at [a-zA-Z -]+[.]' "$tmp/migration-repeat.log" >&2 || true; fail 'Migration repeat was not idempotent.'; }
+migration_tool verify >"$tmp/migration-verify.log" 2>&1 ||
+  fail 'Post-migration verification failed.'
+
+# Deliberately create an unwanted effective privilege via PUBLIC and demand fail-closed verification.
+admin_psql --command 'GRANT UPDATE ON chronicle_gate.workspaces TO PUBLIC' >"$tmp/inject-grant.log" 2>&1 ||
+  fail 'Could not inject disposable PUBLIC grant.'
+if migration_tool verify >"$tmp/public-verify.log" 2>&1; then
+  fail 'Migration verifier accepted an excessive effective PUBLIC grant.'
+fi
+admin_psql --command 'REVOKE UPDATE ON chronicle_gate.workspaces FROM PUBLIC' >"$tmp/restore-grant.log" 2>&1 ||
+  fail 'Could not restore disposable table grants.'
+# A future-table leak must also be detected, even if no current table has excess privileges.
+admin_psql --command 'ALTER DEFAULT PRIVILEGES FOR ROLE cg_hosted_migrator IN SCHEMA chronicle_gate GRANT SELECT ON TABLES TO PUBLIC' \
+  >"$tmp/inject-default.log" 2>&1 || fail 'Could not inject disposable default privilege.'
+if migration_tool verify >"$tmp/default-verify.log" 2>&1; then
+  fail 'Migration verifier accepted an excessive default PUBLIC grant.'
+fi
+admin_psql --command 'ALTER DEFAULT PRIVILEGES FOR ROLE cg_hosted_migrator IN SCHEMA chronicle_gate REVOKE SELECT ON TABLES FROM PUBLIC' \
+  >"$tmp/restore-default.log" 2>&1 || fail 'Could not restore disposable default privileges.'
+migration_tool verify >"$tmp/migration-restored.log" 2>&1 ||
+  fail 'Migration verification failed after restoring grants.'
+unset CG_HOSTED_MIGRATION_POSTGRES CG_HOSTED_EXPECTED_HOST CG_HOSTED_EXPECTED_DATABASE CG_HOSTED_MIGRATION_APPROVED
 runtime_psql() {
   PGPASSWORD="$CG_HOSTED_RUNTIME_PASSWORD" docker exec -i -e PGPASSWORD -e PGSSLMODE=verify-full \
     -e PGSSLROOTCERT=/smoke-ca.crt "$db" \
@@ -201,6 +251,10 @@ runtime_psql() {
 runtime_psql --command 'SELECT count(*) FROM chronicle_gate.anonymous_demo_sessions' >/dev/null
 if runtime_psql --command 'CREATE TABLE chronicle_gate.forbidden_probe(id integer)' >/dev/null 2>&1; then
   fail 'Runtime role unexpectedly has schema creation rights.'
+fi
+if runtime_psql --command 'SELECT count(*) FROM public."__EFMigrationsHistory"' >/dev/null 2>&1 ||
+   runtime_psql --command 'SELECT count(*) FROM public."__CGDemoSessionMigrations"' >/dev/null 2>&1; then
+  fail 'Runtime role unexpectedly has migration history access.'
 fi
 # Examine existing relations, not a guessed identity-table name. This also checks
 # effective grants inherited through PUBLIC or role membership.
@@ -221,7 +275,41 @@ status="$(request_status --request POST --header 'X-Forwarded-Proto: https' \
   "$direct/api/demo/anonymous/session")"
 [[ "$status" == 403 ]] || fail "Untrusted forwarded protocol returned HTTP $status (expected 403)."
 
-CG_E2E_ORIGIN="$origin" node tests/e2e/anonymous-demo.mjs
+CG_E2E_ORIGIN="$origin" env -u POSTGRES_PASSWORD -u CG_HOSTED_RUNTIME_PASSWORD \
+  -u CG_HOSTED_MIGRATOR_PASSWORD -u ChronicleGate__Demo__AnonymousPostgres \
+  node tests/e2e/anonymous-demo.mjs
+
+# Exercise a no-cost logical recovery in the same disposable cluster. The owner
+# must separately establish a live backup/restore destination and role bootstrap.
+# Stop the gateway so no retention or application writes race the checkpoint.
+docker stop --time 5 "$gateway" >/dev/null
+PGPASSWORD="$POSTGRES_PASSWORD" docker exec -e PGPASSWORD -e PGSSLMODE=verify-full \
+  -e PGSSLROOTCERT=/smoke-ca.crt "$db" pg_dump --no-password --format=custom \
+  --host 127.0.0.1 --username cg_hosted_admin --dbname cg_hosted \
+  >"$tmp/recovery.dump" 2>"$tmp/recovery-dump.log" || fail 'Disposable recovery checkpoint failed.'
+admin_psql --command 'CREATE DATABASE cg_hosted_recovery' >"$tmp/recovery-create.log" 2>&1 ||
+  fail 'Could not prepare disposable recovery database.'
+PGPASSWORD="$POSTGRES_PASSWORD" docker exec -i -e PGPASSWORD -e PGSSLMODE=verify-full \
+  -e PGSSLROOTCERT=/smoke-ca.crt "$db" pg_restore --no-password --exit-on-error \
+  --host 127.0.0.1 --username cg_hosted_admin --dbname cg_hosted_recovery \
+  <"$tmp/recovery.dump" >"$tmp/recovery-restore.log" 2>&1 || fail 'Disposable recovery restore failed.'
+CG_HOSTED_MIGRATION_POSTGRES="${migrator_connection/Database=cg_hosted;/Database=cg_hosted_recovery;};SSL Mode=VerifyFull;Root Certificate=$tmp/ca.crt" \
+  CG_HOSTED_EXPECTED_HOST=127.0.0.1 CG_HOSTED_EXPECTED_DATABASE=cg_hosted_recovery \
+  migration_tool verify >"$tmp/recovery-verify.log" 2>&1 || { grep -E '^Hosted migration stopped at [a-zA-Z -]+[.]' "$tmp/recovery-verify.log" >&2 || true; fail 'Restored database failed migration/privilege verification.'; }
+# Compare actual saved synthetic data, not just two potentially empty counts.
+# The digest remains local to this disposable test and is never printed.
+snapshot_query="SELECT count(*) || ':' || md5(string_agg(row_to_json(r)::text, ',' ORDER BY row_to_json(r)::text))
+  FROM chronicle_gate.anonymous_scenario_runs r"
+original_rows="$(runtime_psql --tuples-only --no-align --command "$snapshot_query")"
+restored_rows="$(runtime_psql --dbname cg_hosted_recovery --tuples-only --no-align --command "$snapshot_query")"
+[[ "$original_rows" =~ ^[1-9][0-9]*:[0-9a-f]{32}$ && "$restored_rows" == "$original_rows" ]] ||
+  fail 'Disposable restore did not preserve nonempty synthetic scenario rows.'
+printf '%s\n' 'Disposable logical restore preserved nonempty synthetic scenario data and verified migration history and grants.'
+docker start "$gateway" >/dev/null
+# Docker may allocate a different ephemeral host port after restart.
+direct="http://$(docker port "$gateway" "$gateway_port/tcp")"
+wait_for_status 200 "$direct/health/live"
+wait_for_status 200 "$origin/health/ready"
 
 docker stop --time 5 "$db" >/dev/null
 wait_for_status 503 "$origin/health/ready"
@@ -239,11 +327,14 @@ exit_code="$(timeout 20s docker wait "$invalid")" || fail 'Hosted gateway did no
 # Inspect locally without printing raw gateway output or secrets.
 docker logs "$gateway" >"$tmp/gateway.log" 2>&1
 docker logs "$invalid" >"$tmp/invalid.log" 2>&1
-for log in "$tmp/gateway.log" "$tmp/invalid.log"; do
+# Verify migration utility output and plans did not reveal any disposable credentials either.
+for log in "$tmp"/*.log "$tmp/migration-plan.sql"; do
   if grep -Fq -- "$CG_HOSTED_RUNTIME_PASSWORD" "$log" ||
      grep -Fq -- "$POSTGRES_PASSWORD" "$log" ||
+     grep -Fq -- "$CG_HOSTED_MIGRATOR_PASSWORD" "$log" ||
      grep -Eiq 'ChronicleGateAnonymous[[:space:]]+[0-9a-f-]{36}\.[0-9a-f]{64}' "$log"; then
-    fail 'Hosted gateway emitted a credential in logs.'
+    fail 'Hosted tooling emitted a credential in captured output.'
   fi
 done
-printf '%s\n' 'Hosted preview smoke passed with verified database TLS, restricted database role, HTTPS edge, and recovered readiness.'
+printf '%s\n' 'Hosted preview smoke passed with offline reviewed migration SQL, separate migration and runtime roles, idempotent migration, verified database TLS, HTTPS edge, disposable logical restore, and recovered readiness.'
+
