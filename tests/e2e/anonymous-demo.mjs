@@ -275,6 +275,12 @@ try {
   stage = 'check that the second session remains active';
   await verify(secondPage, second);
 
+  // Leave one verified synthetic result in the still-active second session.
+  // Hosted recovery acceptance must prove a nonempty data restore.
+  stage = 'save a result in the independent active session';
+  const secondRun = await runScenario(secondPage, scenarios[0], second);
+  check(!runIds.has(secondRun), 'Independent session reused a previous run ID.');
+
   stage = 'reload within a browser context';
   const anotherPage = await secondContext.newPage();
   await anotherPage.goto(origin + '/');

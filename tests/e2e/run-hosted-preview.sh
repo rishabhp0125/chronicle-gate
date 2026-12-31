@@ -296,11 +296,19 @@ PGPASSWORD="$POSTGRES_PASSWORD" docker exec -i -e PGPASSWORD -e PGSSLMODE=verify
 CG_HOSTED_MIGRATION_POSTGRES="${migrator_connection/Database=cg_hosted;/Database=cg_hosted_recovery;};SSL Mode=VerifyFull;Root Certificate=$tmp/ca.crt" \
   CG_HOSTED_EXPECTED_HOST=127.0.0.1 CG_HOSTED_EXPECTED_DATABASE=cg_hosted_recovery \
   migration_tool verify >"$tmp/recovery-verify.log" 2>&1 || { grep -E '^Hosted migration stopped at [a-zA-Z -]+[.]' "$tmp/recovery-verify.log" >&2 || true; fail 'Restored database failed migration/privilege verification.'; }
-original_rows="$(runtime_psql --tuples-only --no-align --command 'SELECT count(*) FROM chronicle_gate.anonymous_scenario_runs')"
-restored_rows="$(runtime_psql --dbname cg_hosted_recovery --tuples-only --no-align --command 'SELECT count(*) FROM chronicle_gate.anonymous_scenario_runs')"
-[[ "$original_rows" =~ ^[0-9]+$ && "$restored_rows" == "$original_rows" ]] ||
-  fail 'Disposable restore did not preserve synthetic scenario rows.'
+# Compare actual saved synthetic data, not just two potentially empty counts.
+# The digest remains local to this disposable test and is never printed.
+snapshot_query="SELECT count(*) || ':' || md5(string_agg(row_to_json(r)::text, ',' ORDER BY row_to_json(r)::text))
+  FROM chronicle_gate.anonymous_scenario_runs r"
+original_rows="$(runtime_psql --tuples-only --no-align --command "$snapshot_query")"
+restored_rows="$(runtime_psql --dbname cg_hosted_recovery --tuples-only --no-align --command "$snapshot_query")"
+[[ "$original_rows" =~ ^[1-9][0-9]*:[0-9a-f]{32}$ && "$restored_rows" == "$original_rows" ]] ||
+  fail 'Disposable restore did not preserve nonempty synthetic scenario rows.'
+printf '%s\n' 'Disposable logical restore preserved nonempty synthetic scenario data and verified migration history and grants.'
 docker start "$gateway" >/dev/null
+# Docker may allocate a different ephemeral host port after restart.
+direct="http://$(docker port "$gateway" "$gateway_port/tcp")"
+wait_for_status 200 "$direct/health/live"
 wait_for_status 200 "$origin/health/ready"
 
 docker stop --time 5 "$db" >/dev/null
