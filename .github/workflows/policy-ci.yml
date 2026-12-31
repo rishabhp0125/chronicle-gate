@@ -22,4 +22,4 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - name: Run deterministic policy and field/row denial tests
-        run: dotnet test tests/unit/ChronicleGate.Policy.Tests/ChronicleGate.Policy.Tests.csproj -c Release
+        run: dotnet test tests/unit/ChronicleGate.Policy.Tests/ChronicleGate.Policy.Tests.csproj -c Release --logger 'console;verbosity=detailed'
