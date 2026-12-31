@@ -18,7 +18,9 @@ services:
     security_opt:
       - no-new-privileges:true
   postgres:
-    image: postgres:17-alpine
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Postgres.Dockerfile
     environment:
       POSTGRES_USER: chronicle_gate
       POSTGRES_DB: chronicle_gate
@@ -32,12 +34,14 @@ services:
       retries: 20
     mem_limit: 512m
   broker:
-    image: rabbitmq:4.1-alpine
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/RabbitMq.Dockerfile
     environment:
       RABBITMQ_DEFAULT_USER: chronicle_gate
       RABBITMQ_DEFAULT_PASS: ${CG_RABBITMQ_PASSWORD:?Set CG_RABBITMQ_PASSWORD}
     volumes:
-      - rabbitmq-data:/var/lib/rabbitmq
+      - rabbitmq-data-v43:/var/lib/rabbitmq
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
       interval: 5s
@@ -45,7 +49,10 @@ services:
       retries: 20
     mem_limit: 768m
   cache:
-    image: redis:7.4-alpine
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Redis.Dockerfile
+    user: "999:1000"
     environment:
       REDIS_PASSWORD: ${CG_REDIS_PASSWORD:?Set CG_REDIS_PASSWORD}
     command:
@@ -61,4 +68,4 @@ services:
 
 volumes:
   postgres-data:
-  rabbitmq-data:
+  rabbitmq-data-v43:

@@ -39,10 +39,23 @@ permissions:
 jobs:
   compose-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Check Docker Compose
         run: docker compose version
-      - name: Run actual local and consolidated container smoke
-        run: bash tests/integration/infrastructure-smoke.sh
+      - name: Install hash-pinned Trivy binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools_dir="$(mktemp -d "${RUNNER_TEMP}/cg-scan.XXXXXX")"
+          cd "$tools_dir"
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o trivy.tar.gz
+          echo 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tar.gz' | sha256sum --check --strict
+          tar -xzf trivy.tar.gz trivy
+          rm trivy.tar.gz
+          echo "$tools_dir" >> "$GITHUB_PATH"
+          "$tools_dir/trivy" --version
+      - name: Run actual local and consolidated container smoke and scan all exercised images
+        run: bash tests/integration/infrastructure-smoke.sh --scan-images
