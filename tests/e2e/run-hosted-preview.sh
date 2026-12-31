@@ -3,6 +3,10 @@
 set -euo pipefail
 umask 077
 
+# Fail before creating any containers when required quality tools are absent.
+command -v k6 >/dev/null || { echo 'k6 is required; see hosted preview CI prerequisites.' >&2; exit 1; }
+command -v trivy >/dev/null || { echo 'Trivy is required; see hosted preview CI prerequisites.' >&2; exit 1; }
+
 tmp="$(mktemp -d)"
 prefix="cg-preview-$(openssl rand -hex 6)"
 network="$prefix-net"
@@ -321,6 +325,21 @@ docker start "$db" >/dev/null
 wait_for_postgres
 wait_for_status 200 "$origin/health/ready"
 
+# Allow the existing rolling anonymous creation and global HTTP windows to expire.
+# Each run has a separate full window; never raise the application's limits for load testing.
+for trial in 1 2; do
+  sleep 61
+  printf '%s\n' "Bounded hosted benchmark trial $trial (2 VUs, 1 journey per VU, 512 MiB gateway)."
+  # Do not inherit any disposable database credentials or user-supplied k6 options.
+  # Go uses the ephemeral CA via SSL_CERT_FILE; no TLS bypass, external target or cloud output.
+  if ! env -i PATH="$PATH" HOME="$tmp" SSL_CERT_FILE="$tmp/ca.crt" CG_E2E_ORIGIN="$origin" K6_NO_USAGE_REPORT=true \
+      k6 run --quiet --no-usage-report --new-machine-readable-summary=false --insecure-skip-tls-verify=false tests/e2e/k6-hosted.js >"$tmp/k6-$trial.log" 2>&1; then
+    # The script emits a fixed numeric summary; raw request output stays private.
+    grep -E '^CG_BENCHMARK ' "$tmp/k6-$trial.log" || true
+    fail "Bounded hosted benchmark trial $trial failed (private output withheld)."
+  fi
+done
+
 ChronicleGate__Demo__AnonymousPostgres="$runtime_connection;SSL Mode=Require" run_gateway --name "$invalid"
 exit_code="$(timeout 20s docker wait "$invalid")" || fail 'Hosted gateway did not reject non-verifying database TLS.'
 [[ "$exit_code" =~ ^[1-9][0-9]*$ ]] || fail 'Invalid hosted configuration did not fail startup.'
@@ -336,5 +355,31 @@ for log in "$tmp"/*.log "$tmp/migration-plan.sql"; do
     fail 'Hosted tooling emitted a credential in captured output.'
   fi
 done
+# Emit only the benchmark's explicitly sanitized aggregate output, never raw requests.
+for trial in 1 2; do
+  python3 - "$tmp/k6-$trial.log" <<'PYBENCH' || fail 'Missing or incomplete aggregate benchmark evidence.'
+import json, math, sys
+lines = [line[len("CG_BENCHMARK "):] for line in open(sys.argv[1]) if line.startswith("CG_BENCHMARK ")]
+assert len(lines) == 1
+data = json.loads(lines[0])
+def numeric(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+assert all(numeric(data[key]) for key in (
+    "duration_s", "requests", "requests_per_s", "iterations", "checks_total",
+    "checks_passed", "checks_failed", "http_errors", "http_error_rate")), "Missing numeric aggregate fields: " + ", ".join(key for key in ("duration_s", "requests", "requests_per_s", "iterations", "checks_total", "checks_passed", "checks_failed", "http_errors", "http_error_rate") if not numeric(data[key]))
+assert data["duration_s"] > 0 and data["requests"] == 12 and data["iterations"] == 2
+assert data["checks_total"] == data["checks_passed"] > 0 and data["checks_failed"] == data["http_errors"] == data["http_error_rate"] == 0
+for key, count in (("http", None), ("policy", 1), ("order", 1), ("saved_run", 2)):
+    assert all(numeric(data[key][metric]) for metric in ("avg_ms", "p95_ms", "max_ms"))
+    if count is not None:
+        assert data[key]["samples"] == count
+print("CG_BENCHMARK " + json.dumps(data, separators=(",", ":")))
+PYBENCH
+done
+# Scan the exact image used by the disposable suite. A failed update/scan or any
+# high/critical finding (including unfixed) blocks acceptance. Cache is ephemeral.
+env -i PATH="$PATH" HOME="$tmp" trivy image --cache-dir "$tmp/trivy-cache" --image-src docker --scanners vuln \
+  --severity HIGH,CRITICAL --exit-code 1 --no-progress --timeout 5m "$image"
+printf '%s\n' 'Trivy runtime container HIGH/CRITICAL scan passed.'
 printf '%s\n' 'Hosted preview smoke passed with offline reviewed migration SQL, separate migration and runtime roles, idempotent migration, verified database TLS, HTTPS edge, disposable logical restore, and recovered readiness.'
 

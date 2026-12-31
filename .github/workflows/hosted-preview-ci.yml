@@ -40,5 +40,23 @@ jobs:
           npm ci
           npm audit --audit-level=high
           npx --no-install playwright install --with-deps chromium
+      - name: Install hash-pinned public benchmark and scanner binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools_dir="$(mktemp -d "${RUNNER_TEMP}/cg-quality.XXXXXX")"
+          cd "$tools_dir"
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz -o k6.tar.gz
+          echo '5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87  k6.tar.gz' | sha256sum --check --strict
+          tar -xzf k6.tar.gz --strip-components=1 k6-v2.4.0-linux-amd64/k6
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o trivy.tar.gz
+          echo 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tar.gz' | sha256sum --check --strict
+          tar -xzf trivy.tar.gz trivy
+          rm k6.tar.gz trivy.tar.gz
+          echo "$tools_dir" >> "$GITHUB_PATH"
+          "$tools_dir/k6" version
+          "$tools_dir/trivy" --version
       - name: Test real hosted image, TLS, least privilege and browser journey
         run: bash tests/e2e/run-hosted-preview.sh
