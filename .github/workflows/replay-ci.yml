@@ -28,4 +28,4 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - name: Test deterministic reducer and actual PostgreSQL historical reconstruction
-        run: dotnet test tests/integration/ChronicleGate.Replay.Tests/ChronicleGate.Replay.Tests.csproj -c Release
+        run: dotnet test tests/integration/ChronicleGate.Replay.Tests/ChronicleGate.Replay.Tests.csproj -c Release --logger 'console;verbosity=detailed'
