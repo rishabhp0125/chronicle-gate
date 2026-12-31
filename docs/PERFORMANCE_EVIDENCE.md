@@ -32,4 +32,8 @@ dotnet test tests/integration/ChronicleGate.EventProcessor.Tests/ChronicleGate.E
 dotnet test tests/integration/ChronicleGate.Replay.Tests/ChronicleGate.Replay.Tests.csproj -c Release --logger 'console;verbosity=detailed'
 ```
 
-Run with the .NET 10 SDK and a disposable Docker environment for PostgreSQL-backed integration tests. No actual component metrics are established by these commands alone; acceptance depends on the recorded successful CI result at the tested SHA. Full-profile container scans, sustained event-dispatch/end-to-end throughput, multi-tenant stress and observed public-preview performance remain outstanding.
+Run with the .NET 10 SDK and a disposable Docker environment for PostgreSQL-backed integration tests. No actual component metrics are established by these commands alone; acceptance depends on the recorded successful CI result at the tested SHA. Full-profile container scan results, sustained event-dispatch/end-to-end throughput, multi-tenant stress and observed public-preview performance remain outstanding.
+
+## Full local Compose image scan gate
+
+The standard infrastructure workflow runs `bash tests/integration/infrastructure-smoke.sh --scan-images` with the same version/hash-pinned Trivy 0.77.0 Linux x64 release as hosted acceptance. It retains the actual full local and consolidated container checks, then scans all five exercised image references by immutable local image ID (gateway, PostgreSQL, RabbitMQ, Redis, consolidated gateway). The disposable vulnerability DB is downloaded fresh for the run; subsequent scans share only that ephemeral directory. HIGH and CRITICAL findings, including unfixed findings, or scanner/database errors fail the gate. The normal local smoke without `--scan-images` is not scan evidence. Record the observed job and individual image results, including failures; no claim that scans passed without actual evidence. No cloud resources, paid runners or uploaded caches/artifacts.

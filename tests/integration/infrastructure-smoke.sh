@@ -2,6 +2,19 @@
 # Run from repository root with Docker Compose v2, curl and Python 3.
 # Creates disposable local containers/volumes only; no hosted resources.
 set -euo pipefail
+umask 077
+
+# The normal local smoke remains usable without a scanner. CI requires --scan-images.
+scan=false
+if [[ $# -eq 1 && "$1" == --scan-images ]]; then
+  scan=true
+  command -v trivy >/dev/null || { echo "Trivy is required for image acceptance." >&2; exit 1; }
+elif [[ $# -ne 0 ]]; then
+  echo "Usage: $0 [--scan-images]" >&2; exit 2
+fi
+scan_dir=""
+if $scan; then scan_dir="$(mktemp -d)"; fi
+declare -a image_ids=() image_labels=()
 export CG_POSTGRES_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
 export CG_RABBITMQ_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
 export CG_REDIS_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
@@ -12,6 +25,7 @@ consolidated_project="cg-consolidated-smoke-$$"
 local_compose=(docker compose -p "$local_project" -f infrastructure/docker/compose.local.yaml)
 consolidated_compose=(docker compose -p "$consolidated_project" -f infrastructure/docker/compose.consolidated.yaml)
 cleanup() {
+  if [[ -n "$scan_dir" ]]; then rm -rf -- "$scan_dir"; fi
   "${local_compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
   "${consolidated_compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
 }
@@ -49,6 +63,37 @@ assert_private_dependencies() {
     docker inspect --format '{{json .HostConfig.PortBindings}}' "$container" | python3 -c 'import json,sys; assert not json.load(sys.stdin)'
   done
 }
+# Record the immutable ID of the actual exercised image, never full container
+# config (which includes disposable credentials). The image remains local after down.
+capture_image() {
+  local label="$1" container="$2" id
+  [[ -n "$container" ]] || { echo "Missing container: $label" >&2; return 1; }
+  id="$(docker inspect --format '{{.Image}}' "$container")"
+  [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "Invalid image ID: $label" >&2; return 1; }
+  image_labels+=("$label")
+  image_ids+=("$id")
+}
+scan_images() {
+  local i failed=0
+  [[ "${#image_ids[@]}" -eq 5 ]] || { echo "Incomplete image inventory" >&2; return 1; }
+  # One fresh vulnerability database per run, never a persistent/uploaded cache.
+  # Keep credentials and any user-supplied Trivy configuration out of the scanner.
+  env -i PATH="$PATH" HOME="$scan_dir" trivy image --cache-dir "$scan_dir/cache" \
+    --download-db-only --no-progress --timeout 3m
+  for i in "${!image_ids[@]}"; do
+    echo "Scanning exercised runtime image: ${image_labels[i]} ${image_ids[i]}"
+    if ! env -i PATH="$PATH" HOME="$scan_dir" trivy image --cache-dir "$scan_dir/cache" \
+      --skip-db-update --image-src docker --scanners vuln --severity HIGH,CRITICAL \
+      --exit-code 1 --no-progress --timeout 3m "${image_ids[i]}"; then
+      echo "Image scan failed or found HIGH/CRITICAL vulnerabilities: ${image_labels[i]}" >&2
+      failed=1
+    else
+      echo "Image scan passed: ${image_labels[i]}"
+    fi
+  done
+  return "$failed"
+}
+
 "${local_compose[@]}" up -d --build --wait --wait-timeout 120
 check_gateway local
 assert_private_dependencies
@@ -58,7 +103,18 @@ assert_private_dependencies
 "${local_compose[@]}" exec -T cache sh -ec 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli --raw ping | grep -qx PONG'
 "${local_compose[@]}" exec -T cache sh -ec 'redis-cli --raw ping | grep -q NOAUTH'
 echo "Verified authenticated PostgreSQL, RabbitMQ and Redis checks; no dependency ports published"
+if $scan; then
+  for service in gateway postgres broker cache; do
+    capture_image "local/$service" "$("${local_compose[@]}" ps -q "$service")"
+  done
+fi
 "${local_compose[@]}" down --volumes --remove-orphans
 
 "${consolidated_compose[@]}" up -d --build --wait --wait-timeout 60
 check_gateway consolidated
+
+if $scan; then
+  capture_image consolidated/gateway "$("${consolidated_compose[@]}" ps -q gateway)"
+  scan_images
+  echo "All five exercised Compose runtime image scans passed."
+fi
