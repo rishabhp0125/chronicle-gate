@@ -3,6 +3,8 @@ on:
   push:
     paths:
       - 'demo/**'
+      - 'infrastructure/docker/Postgres.Dockerfile'
+      - 'infrastructure/docker/RabbitMq.Dockerfile'
       - 'packages/outbox/**'
       - 'packages/developer-sdk/**'
       - 'packages/persistence/**'
@@ -11,6 +13,8 @@ on:
   pull_request:
     paths:
       - 'demo/**'
+      - 'infrastructure/docker/Postgres.Dockerfile'
+      - 'infrastructure/docker/RabbitMq.Dockerfile'
       - 'packages/outbox/**'
       - 'packages/developer-sdk/**'
       - 'packages/persistence/**'
@@ -27,5 +31,15 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Build patched local PostgreSQL and RabbitMQ test images
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --pull -f infrastructure/docker/Postgres.Dockerfile -t cg-commerce-postgres:ci .
+          docker build --pull -f infrastructure/docker/RabbitMq.Dockerfile -t cg-commerce-broker:ci .
+          docker image inspect --format '{{.Id}}' cg-commerce-postgres:ci cg-commerce-broker:ci
       - name: Test synthetic recovery, duplicate orders, tenant isolation and traced broker receipt
+        env:
+          CG_TEST_POSTGRES_IMAGE: cg-commerce-postgres:ci
+          CG_TEST_RABBITMQ_IMAGE: cg-commerce-broker:ci
         run: dotnet test tests/integration/ChronicleGate.Demo.Tests/ChronicleGate.Demo.Tests.csproj -c Release

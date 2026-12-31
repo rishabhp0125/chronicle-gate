@@ -14,7 +14,7 @@ public sealed class SyntheticCommerceTests
     [Fact]
     public async Task RealPostgresOrderRetriesDeduplicateAndRollbackStockAndOutbox()
     {
-        await using var postgres = new PostgreSqlBuilder().WithImage("postgres:17-alpine").Build();
+        await using var postgres = new PostgreSqlBuilder().WithImage(CommerceTestImages.Postgres).Build();
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var ct = deadline.Token;
         await postgres.StartAsync(ct);

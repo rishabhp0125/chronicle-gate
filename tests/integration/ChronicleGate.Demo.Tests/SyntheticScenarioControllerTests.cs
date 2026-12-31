@@ -15,8 +15,8 @@ public sealed class SyntheticScenarioControllerTests
     [Fact]
     public async Task RealPostgresScenariosVerifyBoundedWorkspaceFixturesAndBrokerTraceContinuation()
     {
-        await using var postgres = new PostgreSqlBuilder().WithImage("postgres:17-alpine").Build();
-        await using var rabbit = new RabbitMqBuilder().WithImage("rabbitmq:4.1-management").Build();
+        await using var postgres = new PostgreSqlBuilder().WithImage(CommerceTestImages.Postgres).Build();
+        await using var rabbit = new RabbitMqBuilder().WithImage(CommerceTestImages.RabbitMq).Build();
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var ct = deadline.Token;
         await Task.WhenAll(postgres.StartAsync(ct), rabbit.StartAsync(ct));
