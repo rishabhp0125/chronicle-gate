@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'infrastructure/docker/**'
+      - 'infrastructure/hosted-migration/**'
       - 'apps/**'
       - 'packages/**'
       - 'services/**'
@@ -12,6 +13,7 @@ on:
   pull_request:
     paths:
       - 'infrastructure/docker/**'
+      - 'infrastructure/hosted-migration/**'
       - 'apps/**'
       - 'packages/**'
       - 'services/**'
