@@ -108,9 +108,10 @@ internal static class HostedSql
               IF has_table_privilege(runtime_oid, obj.oid, privilege) IS DISTINCT FROM expected THEN
                 RAISE EXCEPTION 'Unexpected effective runtime table privilege';
               END IF;
-              IF privilege IN ('SELECT','INSERT','UPDATE','REFERENCES') AND NOT expected AND
-                 has_any_column_privilege(runtime_oid, obj.oid, privilege) THEN
-                RAISE EXCEPTION 'Unexpected effective runtime column privilege';
+              IF privilege IN ('SELECT','INSERT','UPDATE','REFERENCES') AND NOT expected THEN
+                IF has_any_column_privilege(runtime_oid, obj.oid, privilege) THEN
+                  RAISE EXCEPTION 'Unexpected effective runtime column privilege';
+                END IF;
               END IF;
             END LOOP;
             IF EXISTS (SELECT 1 FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) p

@@ -72,7 +72,14 @@ try
     await using var tenant = Tenant(cs.ConnectionString);
     await using var demo = Demo(cs.ConnectionString);
     stage = "migration history preflight";
-    await CheckHistory(tenant, mode == "verify", ct);
+    var tenantCount = await CheckHistory(tenant, mode == "verify", ct);
+    if (tenantCount == 0)
+    {
+        await using var existingSchema = new NpgsqlCommand(
+            "SELECT to_regnamespace('chronicle_gate') IS NOT NULL", connection);
+        if (await existingSchema.ExecuteScalarAsync(ct) is true)
+            throw new InvalidOperationException();
+    }
     await CheckHistory(demo, mode == "verify", ct);
 
     if (mode == "apply")
@@ -99,6 +106,12 @@ try
     Console.WriteLine("Hosted migration " + mode + " succeeded: migration histories and bounded privilege matrix verified.");
     return 0;
 }
+catch (PostgresException ex)
+{
+    // SQLSTATE is a five-character diagnostic class/code, not the server's message or detail.
+    Console.Error.WriteLine("Hosted migration stopped at " + stage + ". SQLSTATE " + ex.SqlState + ".");
+    return 1;
+}
 catch (Exception)
 {
     Console.Error.WriteLine("Hosted migration stopped at " + stage + ". No credential or server details emitted; follow the recovery runbook.");
@@ -112,13 +125,14 @@ static TenantMigrationContext Tenant(string cs) =>
         x => x.MigrationsHistoryTable("__EFMigrationsHistory", "public")).Options);
 static DemoSessionMigrationContext Demo(string cs) => new(DemoSessionMigrationContext.CreateOptions(cs));
 
-static async Task CheckHistory(DbContext db, bool complete, CancellationToken ct)
+static async Task<int> CheckHistory(DbContext db, bool complete, CancellationToken ct)
 {
     var expected = db.Database.GetMigrations().ToArray();
     var actual = (await db.Database.GetAppliedMigrationsAsync(ct)).ToArray();
     if (expected.Length == 0 || actual.Length > expected.Length ||
         !actual.SequenceEqual(expected.Take(actual.Length)) || (complete && actual.Length != expected.Length))
         throw new InvalidOperationException();
+    return actual.Length;
 }
 
 static async Task Run(NpgsqlConnection connection, string sql, NpgsqlTransaction? transaction, CancellationToken ct)

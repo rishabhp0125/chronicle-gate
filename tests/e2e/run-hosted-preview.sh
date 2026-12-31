@@ -104,7 +104,6 @@ CREATE ROLE cg_hosted_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLIC
 GRANT CONNECT ON DATABASE cg_hosted TO cg_hosted_migrator, cg_hosted_runtime;
 GRANT CREATE ON DATABASE cg_hosted TO cg_hosted_migrator;
 GRANT USAGE, CREATE ON SCHEMA public TO cg_hosted_migrator;
-CREATE SCHEMA chronicle_gate AUTHORIZATION cg_hosted_migrator;
 SQL
 
 runtime_connection="Host=$db;Database=cg_hosted;Username=cg_hosted_runtime;Password=$CG_HOSTED_RUNTIME_PASSWORD"
@@ -218,9 +217,9 @@ premature_tables="$(admin_psql --tuples-only --no-align --command "
 [[ "$premature_tables" == 0 ]] || fail 'A rejected apply unexpectedly created migrated tables.'
 
 CG_HOSTED_MIGRATION_APPROVED=YES migration_tool apply >"$tmp/migration-apply.log" 2>&1 ||
-  fail 'Separate migration role could not apply schema and grants.'
+  { grep -E '^Hosted migration stopped at [a-zA-Z -]+[.]' "$tmp/migration-apply.log" >&2 || true; fail 'Separate migration role could not apply schema and grants.'; }
 CG_HOSTED_MIGRATION_APPROVED=YES migration_tool apply >"$tmp/migration-repeat.log" 2>&1 ||
-  fail 'Migration repeat was not idempotent.'
+  { grep -E '^Hosted migration stopped at [a-zA-Z -]+[.]' "$tmp/migration-repeat.log" >&2 || true; fail 'Migration repeat was not idempotent.'; }
 migration_tool verify >"$tmp/migration-verify.log" 2>&1 ||
   fail 'Post-migration verification failed.'
 
@@ -296,7 +295,7 @@ PGPASSWORD="$POSTGRES_PASSWORD" docker exec -i -e PGPASSWORD -e PGSSLMODE=verify
   <"$tmp/recovery.dump" >"$tmp/recovery-restore.log" 2>&1 || fail 'Disposable recovery restore failed.'
 CG_HOSTED_MIGRATION_POSTGRES="${migrator_connection/Database=cg_hosted;/Database=cg_hosted_recovery;};SSL Mode=VerifyFull;Root Certificate=$tmp/ca.crt" \
   CG_HOSTED_EXPECTED_HOST=127.0.0.1 CG_HOSTED_EXPECTED_DATABASE=cg_hosted_recovery \
-  migration_tool verify >"$tmp/recovery-verify.log" 2>&1 || fail 'Restored database failed migration/privilege verification.'
+  migration_tool verify >"$tmp/recovery-verify.log" 2>&1 || { grep -E '^Hosted migration stopped at [a-zA-Z -]+[.]' "$tmp/recovery-verify.log" >&2 || true; fail 'Restored database failed migration/privilege verification.'; }
 original_rows="$(runtime_psql --tuples-only --no-align --command 'SELECT count(*) FROM chronicle_gate.anonymous_scenario_runs')"
 restored_rows="$(runtime_psql --dbname cg_hosted_recovery --tuples-only --no-align --command 'SELECT count(*) FROM chronicle_gate.anonymous_scenario_runs')"
 [[ "$original_rows" =~ ^[0-9]+$ && "$restored_rows" == "$original_rows" ]] ||
