@@ -102,6 +102,25 @@ assert_private_dependencies
 "${local_compose[@]}" exec -T broker sh -ec 'rabbitmqctl -q authenticate_user "$RABBITMQ_DEFAULT_USER" "$RABBITMQ_DEFAULT_PASS" >/dev/null 2>&1'
 "${local_compose[@]}" exec -T cache sh -ec 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli --raw ping | grep -qx PONG'
 "${local_compose[@]}" exec -T cache sh -ec 'redis-cli --raw ping | grep -q NOAUTH'
+# Verify effective server identity, not just an exec user's identity.
+"${local_compose[@]}" exec -T postgres sh -ec '
+  uid="$(id -u postgres)"; gid="$(id -g postgres)"
+  test "$uid" != 0 && test "$gid" != 0
+  awk -v uid="$uid" -v gid="$gid" '"'"'/^Uid:/ {u=($2==uid && $3==uid && $4==uid && $5==uid)} /^Gid:/ {g=($2==gid && $3==gid && $4==gid && $5==gid)} END {exit !(u && g)}'"'"' /proc/1/status
+'
+"${local_compose[@]}" exec -T cache sh -ec '
+  awk '"'"'/^Uid:/ {u=($2==999 && $3==999 && $4==999 && $5==999)} /^Gid:/ {g=($2==999 && $3==999 && $4==999 && $5==999)} END {exit !(u && g)}'"'"' /proc/1/status
+'
+# Test actual PostgreSQL persisted data and reentry into the privilege-drop path.
+pg_sql() {
+  "${local_compose[@]}" exec -T postgres sh -ec 'PGPASSWORD="$POSTGRES_PASSWORD" psql --host=127.0.0.1 --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" --no-password --tuples-only --no-align --set=ON_ERROR_STOP=1 --command="$1"' sh "$1"
+}
+pg_sql 'CREATE TABLE compose_restart_probe (id integer PRIMARY KEY); INSERT INTO compose_restart_probe VALUES (1);'
+"${local_compose[@]}" restart postgres
+"${local_compose[@]}" up -d --wait --wait-timeout 120 postgres
+pg_sql 'SELECT id FROM compose_restart_probe' | grep -qx 1
+pg_sql 'DROP TABLE compose_restart_probe'
+echo "Verified non-root PostgreSQL and Redis runtime identity and PostgreSQL restart persistence"
 echo "Verified authenticated PostgreSQL, RabbitMQ and Redis checks; no dependency ports published"
 if $scan; then
   for service in gateway postgres broker cache; do
