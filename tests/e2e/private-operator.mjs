@@ -41,6 +41,17 @@ async function expectNotice(page, role, message) {
 }
 async function clickResponse(page, button, method, path, expected, authorization) {
   let response;
+  let exactRequests = 0;
+  let otherLocalPosts = 0;
+  let failedExactRequests = 0;
+  const isExact = request => request.url() === origin + path && request.method() === method;
+  const onRequest = request => {
+    if (isExact(request)) exactRequests++;
+    else if (request.method() === method && new URL(request.url()).origin === origin) otherLocalPosts++;
+  };
+  const onFailure = request => { if (isExact(request)) failedExactRequests++; };
+  page.on('request', onRequest);
+  page.on('requestfailed', onFailure);
   try {
     [response] = await Promise.all([
       page.waitForResponse(response =>
@@ -49,7 +60,26 @@ async function clickResponse(page, button, method, path, expected, authorization
     ]);
   } catch (error) {
     if (error instanceof JourneyError) throw error;
-    throw new JourneyError('Expected real gateway response was not observed after form activation.');
+    // Only emit finite allowlisted UI classifications and counts, never raw DOM,
+    // request URLs, headers, or browser exception text.
+    const section = operator(page);
+    const knownMessages = [
+      ['invalid-proof', 'Enter the 64-hex-character operator bootstrap.'],
+      ['invalid-workspace', 'Enter the configured workspace UUID.'],
+      ['transport-unconfirmed', 'Operator request could not be confirmed.'],
+      ['denied', 'Operator authorization denied.'],
+      ['gateway-rejected', 'Operator gateway did not accept the request.'],
+      ['unexpected-response', 'Unexpected operator response.'],
+    ];
+    let ui = 'no-known-alert';
+    for (const [code, message] of knownMessages)
+      if (await section.getByText(message, { exact: true }).count()) ui = code;
+    throw new JourneyError('Expected real gateway response not observed; exact requests=' +
+      exactRequests + ', other local same-method requests=' + otherLocalPosts +
+      ', failed exact requests=' + failedExactRequests + ', UI=' + ui + '.');
+  } finally {
+    page.off('request', onRequest);
+    page.off('requestfailed', onFailure);
   }
   check(response.status() === expected, 'Unexpected gateway response status.');
   check(!response.fromServiceWorker(), 'Gateway response came from a service worker.');
@@ -232,6 +262,16 @@ try {
   const context = await createContext(browser);
   const page = await context.newPage();
   await open(page);
+  stage = 'independent gateway denial probe before browser login';
+  const denial = await context.request.post(origin + '/api/workspaces/' + foreignWorkspace + '/demo/session', {
+    maxRedirects: 0,
+    headers: { Authorization: 'ChronicleGateDemo ' + bootstrap },
+  });
+  try {
+    check(denial.status() === 403, 'Independent wrong-workspace gateway denial did not return HTTP 403.');
+    check(/\bno-store\b/i.test(denial.headers()['cache-control'] ?? ''), 'Independent denial was cacheable.');
+    check(await denial.text() === '', 'Independent denial exposed a response body.');
+  } finally { await denial.dispose(); }
   stage = 'deny wrong workspace login';
   await logIn(page, foreignWorkspace, 403);
   stage = 'start authorized human session';
