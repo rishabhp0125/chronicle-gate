@@ -6,6 +6,7 @@ on:
       - 'infrastructure/docker/Postgres.Dockerfile'
       - 'infrastructure/docker/RabbitMq.Dockerfile'
       - 'packages/outbox/**'
+      - 'infrastructure/outbox-runner/**'
       - 'packages/developer-sdk/**'
       - 'packages/persistence/**'
       - 'tests/integration/ChronicleGate.Demo.Tests/**'
@@ -16,6 +17,7 @@ on:
       - 'infrastructure/docker/Postgres.Dockerfile'
       - 'infrastructure/docker/RabbitMq.Dockerfile'
       - 'packages/outbox/**'
+      - 'infrastructure/outbox-runner/**'
       - 'packages/developer-sdk/**'
       - 'packages/persistence/**'
       - 'tests/integration/ChronicleGate.Demo.Tests/**'
@@ -38,8 +40,8 @@ jobs:
           docker build --pull -f infrastructure/docker/Postgres.Dockerfile -t cg-commerce-postgres:ci .
           docker build --pull -f infrastructure/docker/RabbitMq.Dockerfile -t cg-commerce-broker:ci .
           docker image inspect --format '{{.Id}}' cg-commerce-postgres:ci cg-commerce-broker:ci
-      - name: Test synthetic recovery, duplicate orders, tenant isolation and traced broker receipt
+      - name: Test real commerce, scoped broker receipt and local runner acceptance
         env:
           CG_TEST_POSTGRES_IMAGE: cg-commerce-postgres:ci
           CG_TEST_RABBITMQ_IMAGE: cg-commerce-broker:ci
-        run: dotnet test tests/integration/ChronicleGate.Demo.Tests/ChronicleGate.Demo.Tests.csproj -c Release
+        run: dotnet test tests/integration/ChronicleGate.Demo.Tests/ChronicleGate.Demo.Tests.csproj -c Release --logger 'console;verbosity=detailed'
