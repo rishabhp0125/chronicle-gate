@@ -45,3 +45,8 @@ jobs:
         run: dotnet build apps/api-gateway/ChronicleGate.Gateway.csproj -c Release
       - name: Run real HTTPS and PostgreSQL browser acceptance
         run: bash tests/e2e/run-anonymous-demo.sh
+      - name: Build private operator opt-in console
+        working-directory: apps/web
+        run: VITE_ENABLE_ANONYMOUS_DEMO=false VITE_ENABLE_PRIVATE_OPERATOR=true npm run build
+      - name: Run private operator real HTTPS replay and fault browser acceptance
+        run: bash tests/e2e/run-private-operator.sh
