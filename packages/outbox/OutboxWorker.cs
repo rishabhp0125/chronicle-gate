@@ -14,7 +14,7 @@ public sealed record OutboxPassResult(
 /// scheduling, untrusted callbacks, broker failover, or external effects. The selected
 /// mode must be fixed for the lifetime of a deployment and not switched on failures.
 /// </summary>
-public sealed class OutboxWorker
+public sealed class OutboxWorker : IOutboxPassWorker
 {
     public const int MaxIterations = 10;
     public const int PassTimeoutSeconds = 30;
@@ -25,6 +25,7 @@ public sealed class OutboxWorker
     private readonly Guid _workspaceId;
     private int _running;
 
+    public Guid WorkspaceId => _workspaceId;
     public OutboxWorkerMode Mode { get; }
 
     private OutboxWorker(Guid authorizedWorkspaceId, NpgsqlDataSource database, OutboxWorkerMode mode,

@@ -169,8 +169,13 @@ public sealed class CommerceOutboxWorkerTests
         Assert.Equal((0L, 0L, 0L), await DeliveryState(b));
         Assert.Empty(await Projection(b));
 
-        Assert.Equal(new OutboxPassResult(1, 0, 1, 0, 0, 0, 0, OutboxPassStop.Limit),
-            await workerB.RunPassAsync(1, ct));
+        // A real scheduler pass uses the fixed two-workspace registry; A is drained,
+        // while B commits one registered effect without broker traffic.
+        var schedule = new OutboxSchedule(new IOutboxPassWorker[] { workerA, workerB });
+        Assert.Equal(new OutboxScheduleResult(1, 2, 0, OutboxScheduleStop.Completed),
+            await schedule.RunAsync(1, 1, ct));
+        Assert.Equal((5L, 5L, 0L), await DeliveryState(a));
+        Assert.Equal((1L, 1L, 0L), await DeliveryState(b));
         Assert.Equal(1L, (await Projection(b))[OutboxEventKind.StateChanged]);
         Assert.Equal(new OutboxPassResult(5, 0, 4, 0, 0, 0, 0, OutboxPassStop.Empty),
             await workerB.RunPassAsync(5, ct));

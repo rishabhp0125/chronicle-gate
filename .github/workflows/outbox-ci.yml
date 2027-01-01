@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'packages/outbox/**'
+      - 'infrastructure/outbox-runner/**'
       - 'packages/developer-sdk/**'
       - 'packages/persistence/**'
       - 'tests/integration/ChronicleGate.Outbox.Tests/**'
@@ -10,6 +11,7 @@ on:
   pull_request:
     paths:
       - 'packages/outbox/**'
+      - 'infrastructure/outbox-runner/**'
       - 'packages/developer-sdk/**'
       - 'packages/persistence/**'
       - 'tests/integration/ChronicleGate.Outbox.Tests/**'
@@ -27,3 +29,21 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Run real PostgreSQL transactional outbox integration tests
         run: dotnet test tests/integration/ChronicleGate.Outbox.Tests/ChronicleGate.Outbox.Tests.csproj -c Release
+      - name: Build local operator runner and verify configuration denial
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet build infrastructure/outbox-runner/OutboxRunner.csproj -c Release
+          runner=infrastructure/outbox-runner/bin/Release/net10.0/OutboxRunner.dll
+          denied() {
+            local output status=0
+            output=$("$@" 2>&1) || status=$?
+            test "$status" -eq 2
+            case "$output" in
+              "Local synthetic outbox runner is not enabled."|"Local outbox schedule configuration or execution failed.") ;;
+              *) echo "Unexpected runner denial output" >&2; exit 1 ;;
+            esac
+          }
+          denied env CG_OUTBOX_LOCAL_ONLY=NO dotnet "$runner"
+          denied env CG_OUTBOX_LOCAL_ONLY=YES CG_OUTBOX_MODE=consolidated CG_OUTBOX_WORKSPACES=00000000-0000-0000-0000-000000000001 CG_OUTBOX_ROUNDS=1 CG_OUTBOX_PASS_LIMIT=1 CG_OUTBOX_POSTGRES='Host=nonlocal.invalid;Password=synthetic-denial-probe' dotnet "$runner"
+          denied env CG_OUTBOX_LOCAL_ONLY=YES CG_OUTBOX_MODE=rabbitmq CG_OUTBOX_WORKSPACES=00000000-0000-0000-0000-000000000001 CG_OUTBOX_ROUNDS=1 CG_OUTBOX_PASS_LIMIT=1 CG_OUTBOX_POSTGRES='Host=127.0.0.1' CG_OUTBOX_RABBITMQ='amqp://nonlocal.invalid' dotnet "$runner"

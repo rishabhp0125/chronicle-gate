@@ -64,3 +64,25 @@ CG_TEST_POSTGRES_IMAGE=cg-commerce-postgres:ci CG_TEST_RABBITMQ_IMAGE=cg-commerc
 ```
 
 Testcontainers creates disposable services only. Do not point tests at a hosted database or broker. The worker counts are aggregate registered metadata projections, not a progress claim for a public execution. Application scheduling, operational dead-letter/retention and an authorized asynchronous execution progress source for the advisory Redis cache remain pending. No cache output may drive authorization or consequential decisions.
+
+## Explicit local operator schedule (CG-06)
+
+`OutboxSchedule` is a finite registered worker runner, not a public endpoint or daemon. A trusted operator supplies a fixed registry of 1–4 distinct, pre-authorized nonempty workspace IDs, using the same fixed worker mode per workspace throughout a run. Each round invokes at most one bounded pass per workspace in registry order, serially, at most 20 rounds and 10 iterations per pass. One invocation at a time per schedule instance. Wait 1 second between healthy/empty rounds; 2 or 4 seconds when the highest consecutive per-workspace failure streak is 1 or 2. A third consecutive failed/timed-out/busy pass stops the entire schedule immediately, even mid-round; healthy passes reset only their own workspace streak. The result contains aggregate counts, not unique events or user execution progress. Counts of rounds include fully completed rounds only. Cancellation propagates, no hot retry, no runtime mode switching.
+
+The console tool `infrastructure/outbox-runner/OutboxRunner.csproj` is explicitly invoked for disposable host-local synthetic databases only, not started by the gateway, Compose, hosted image or CI as a daemon. Before running, migrate the disposable tenant and outbox contexts (including receipt trace and projection) and seed the approved synthetic workspaces. Use existing disposable local test setup with authenticated literal loopback endpoints. The normal Compose topology does not expose dependency ports; do not expose them publicly or tunnel a live database/broker into loopback. This tool does not provision, migrate, discover workspaces, accept request input, or authorize users. Its environment is trusted operator configuration; do not run it on a live target. Only run one operator process per registry. No automatic repeated invocations or keepalive.
+
+Set the following locally using secure environment inputs (never commit credentials or echo secrets). All are required except the broker URI in consolidated mode.
+
+| Variable | Value |
+| --- | --- |
+| `CG_OUTBOX_LOCAL_ONLY` | `YES` explicit disposable local opt-in |
+| `CG_OUTBOX_MODE` | `rabbitmq` or `consolidated`, fixed |
+| `CG_OUTBOX_WORKSPACES` | Comma-separated GUIDs in D format for 1–4 already provisioned synthetic workspaces |
+| `CG_OUTBOX_ROUNDS` | 1–20 |
+| `CG_OUTBOX_PASS_LIMIT` | 1–10 |
+| `CG_OUTBOX_POSTGRES` | Secret Npgsql connection string with literal loopback host |
+| `CG_OUTBOX_RABBITMQ` | Secret AMQP(S) URI with literal loopback host; unset in consolidated mode |
+
+`dotnet run --project infrastructure/outbox-runner/OutboxRunner.csproj -c Release`
+
+The executable enforces a cooperative five-minute deadline and Ctrl+C cancellation, exit 0 only for a completed run with no failed passes, exit 1 for failure/cancellation, exit 2 for denied configuration or unexpected failure. It prints only aggregate results or generic failure text. Review the result; do not automatically restart a failed run. DB leases still fence delivery, but schedule concurrency protection is process-local only, not a distributed lock. Broker poison handling, durable retry/alerting across invocations, automatic scheduling and production privileges remain unconfigured. Redis execution progress still requires a real authorized asynchronous source; count projections are not cache progress or authorization evidence.
