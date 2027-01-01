@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../invariant-engine/ChronicleGate.Invariants.csproj" />
+    <ProjectReference Include="../policy-engine/ChronicleGate.Policy.csproj" />
+    <ProjectReference Include="../replay-engine/ChronicleGate.Replay.csproj" />
+  </ItemGroup>
+</Project>
