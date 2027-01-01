@@ -17,6 +17,27 @@ test('only secure trusted origin and fixed workspace routing',()=>{
   assert.throws(()=>operatorOrigin('https://api.invalid','http://console.invalid'));
   assert.throws(()=>new OperatorClient('https://api.invalid','../../private'));
 });
+test('default operator transport preserves native fetch receiver',async()=>{
+  const original=globalThis.fetch;
+  const signal=new AbortController().signal;
+  const now=Date.now();
+  let calls=0;
+  globalThis.fetch=async function(this:typeof globalThis,input,init){
+    assert.equal(this,globalThis);
+    assert.equal(input,'https://api.invalid/api/workspaces/'+workspace+'/demo/session');
+    assert.equal(init?.method,'POST');
+    assert.equal(new Headers(init?.headers).get('Authorization'),'ChronicleGateDemo '+proof);
+    assert.equal(init?.signal,signal);
+    calls++;
+    return Response.json({accessToken:token,expiresAt:new Date(now+600_000).toISOString()},{status:201});
+  };
+  try{
+    const c=new OperatorClient('https://api.invalid',workspace);
+    assert.equal(await c.start(proof,signal),now+600_000);
+    assert.equal(calls,1);
+    c.forget();
+  }finally{globalThis.fetch=original;}
+});
 test('operator mapper refuses incompatible local selectors and unknown response fields',()=>{
   assert.deepEqual(operatorDraft(draft),{rules:[{effect:'allow',role:'reader',scope:'actor-owned',fields:['name'],maskedFields:[]}]});
   for(const bad of [{...draft.rules[0]!,requiredRole:'support'},{...draft.rules[0]!,fields:['internal-note']},{...draft.rules[0]!,requiredPurpose:'other'}])
