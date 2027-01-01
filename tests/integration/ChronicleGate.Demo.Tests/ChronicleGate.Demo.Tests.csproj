@@ -16,5 +16,7 @@
     <PackageReference Include="Testcontainers.RabbitMq" Version="4.7.0" />
     <ProjectReference Include="../../../demo/commerce/ChronicleGate.Demo.Commerce.csproj" />
     <ProjectReference Include="../../../packages/persistence/ChronicleGate.Persistence.csproj" />
+    <!-- Build the actual operator executable for process-level acceptance, without linking it. -->
+    <ProjectReference Include="../../../infrastructure/outbox-runner/OutboxRunner.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>
