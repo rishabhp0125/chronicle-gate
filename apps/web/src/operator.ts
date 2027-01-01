@@ -246,7 +246,7 @@ export class OperatorClient {
   readonly #request: typeof fetch;
   readonly #clock: ()=>number;
 
-  constructor(origin: string, workspace: string, request: typeof fetch=fetch, clock=Date.now) {
+  constructor(origin: string, workspace: string, request: typeof fetch=(input,init)=>globalThis.fetch(input,init), clock=Date.now) {
     if (!id(workspace)) throw new Error('Enter the configured workspace UUID.');
     this.#prefix=httpsOrigin(origin)+'/api/workspaces/'+workspace.toLowerCase()+'/demo/';
     this.#request=request;

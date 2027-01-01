@@ -52,8 +52,9 @@ There is no automatic activation, retry, or rollback. Any unconfirmed activation
 must be investigated and reviewed again; this is not public signup or a production
 readiness claim. Local Node tests cover strict origin, request route/header/body
 contracts, review validation, expiry and revocation. Actual gateway HTTP/PG tests
-remain the backend security evidence; browser E2E and secure hosted integration
-are still pending.
+remain the backend security evidence. The private order replay/fault journey also
+has a disposable real browser CI test (below); other private operator workflows
+and secure hosted integration remain pending.
 
 ## Private operator lineage (CG-10a)
 
@@ -112,3 +113,24 @@ that session, and reload discards its local state. Run each registered scenario
 with enough action budget, check the modeled steps and outcomes, then verify
 that expiry and End clear the results. Verify the disabled build and the
 standard HTTP development page omit the controls.
+
+## Private order replay browser acceptance (CG-15)
+
+The browser workflow builds the actual anonymous console and runs its existing
+journey unchanged, then separately builds the actual private opt-in console
+and executes `tests/e2e/run-private-operator.sh` against a fresh loopback-only
+PostgreSQL container and HTTPS gateway. It uses synthetic committed commerce
+orders in two workspaces, a random disposable operator proof and signing key,
+and a local test-only certificate. The private controls exercise actual
+full/selective replay and registered fault requests, rendered comparison
+evidence, missing/foreign order denial, revocation and session isolation.
+No real account or service is contacted. The private build is not the hosted
+anonymous build, and this test is not a public deployment or full policy,
+historical branch or replay acceptance claim.
+
+To reproduce in an isolated development environment with Docker, .NET 10,
+Node 24, OpenSSL and installed Playwright chromium, build the gateway in Release,
+run `VITE_ENABLE_PRIVATE_OPERATOR=true VITE_ENABLE_ANONYMOUS_DEMO=false npm run build`
+in `apps/web`, then run `bash tests/e2e/run-private-operator.sh` from the repo
+root. It requires the same loopback test ports as the anonymous runner;
+run the journeys sequentially. All fixtures and credentials are disposable.

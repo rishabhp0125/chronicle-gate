@@ -8,5 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="../../../packages/persistence/ChronicleGate.Persistence.csproj" />
     <ProjectReference Include="../../../services/demo-sessions/ChronicleGate.DemoSessions.csproj" />
+    <ProjectReference Include="../../../demo/commerce/ChronicleGate.Demo.Commerce.csproj" />
+    <ProjectReference Include="../../../packages/outbox/ChronicleGate.Outbox.csproj" />
   </ItemGroup>
 </Project>
