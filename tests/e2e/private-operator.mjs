@@ -39,7 +39,7 @@ async function expectNotice(page, role, message) {
   await notice.waitFor();
   check(await notice.innerText() === message, 'Unexpected operator notice.');
 }
-async function clickResponse(page, button, method, path, expected, authorization) {
+async function clickResponse(page, button, method, path, expected, authorization, body = null) {
   let response;
   let exactRequests = 0;
   let otherLocalPosts = 0;
@@ -88,7 +88,14 @@ async function clickResponse(page, button, method, path, expected, authorization
   check(await request.headerValue('authorization') === authorization, 'Request did not use the expected scoped authorization.');
   check(!await request.headerValue('cookie'), 'Credential request included a cookie.');
   check(!await request.headerValue('referer'), 'Credential request included a referrer.');
-  check(request.postData() === null, 'Unexpected credential request body.');
+  if (body === null) check(request.postData() === null, 'Unexpected credential request body.');
+  else {
+    check(/^application\/json(?:;|$)/i.test(await request.headerValue('content-type') ?? ''), 'Policy request was not JSON.');
+    let submitted;
+    try { submitted = request.postDataJSON(); }
+    catch { throw new JourneyError('Malformed policy request JSON.'); }
+    check(JSON.stringify(submitted) === JSON.stringify(body), 'Unexpected policy request JSON.');
+  }
   return response;
 }
 async function assertNoPersistedCredential(page, tokens = []) {
@@ -117,6 +124,8 @@ async function assertNoPersistedCredential(page, tokens = []) {
 async function expectSignedOut(page) {
   await operator(page).getByRole('button', { name: 'Start session', exact: true }).waitFor();
   check(await replay(page).count() === 0, 'Private replay controls visible without operator session.');
+  for (const name of ['Save new draft', 'Simulate saved version', 'Activate reviewed version'])
+    check(await operator(page).getByRole('button', { name, exact: true }).count() === 0, 'Policy action visible without operator session.');
   check(await operator(page).getByRole('table').count() === 0, 'Private evidence visible without operator session.');
 }
 async function open(page) {
@@ -258,6 +267,153 @@ async function apiStatus(page, path, expected, token) {
     await response.dispose();
   }
 }
+function policyEditor(page) {
+  return page.getByRole('region', { name: 'Policy draft editor', exact: true });
+}
+function policyButton(page, name) {
+  return operator(page).getByRole('button', { name, exact: true });
+}
+function policyPath(operation, targetWorkspace = workspace) {
+  return '/api/workspaces/' + targetWorkspace + '/demo/policy/' + operation;
+}
+async function policyDenial(page, operation, expected, body, token, targetWorkspace = workspace) {
+  const response = await page.context().request.post(origin + policyPath(operation, targetWorkspace), {
+    maxRedirects: 0,
+    headers: token ? { Authorization: 'Bearer ' + token } : {},
+    data: body,
+  });
+  try {
+    check(response.status() === expected, 'Unexpected policy denial status.');
+    check(/\bno-store\b/i.test(response.headers()['cache-control'] ?? ''), 'Policy denial was cacheable.');
+    check(await response.text() === '', 'Policy denial exposed an unexpected body.');
+  } finally { await response.dispose(); }
+}
+async function saveDraft(page, token, rules) {
+  const response = await clickResponse(page, policyButton(page, 'Save new draft'),
+    'POST', policyPath('drafts'), 201, 'Bearer ' + token, { rules });
+  const body = await response.json();
+  check(Object.keys(body).join(',') === 'versionId' && typeof body.versionId === 'string' &&
+    idPattern.test(body.versionId), 'Unexpected saved version envelope.');
+  await expectNotice(page, 'status', 'Draft saved as a new immutable version; not activated.');
+  await operator(page).getByText('Saved version: ' + body.versionId, { exact: true }).waitFor();
+  check(await policyButton(page, 'Activate reviewed version').count() === 0,
+    'Saving unexpectedly displayed an activation control.');
+  check(await policyButton(page, 'Simulate saved version').isEnabled(), 'Saved version could not be simulated.');
+  await assertNoPersistedCredential(page, [token]);
+  return body.versionId;
+}
+async function simulateDraft(page, token, versionId, expectedAllowed) {
+  const response = await clickResponse(page, policyButton(page, 'Simulate saved version'),
+    'POST', policyPath('simulate'), 200, 'Bearer ' + token, { versionId });
+  const result = await response.json();
+  check(Object.keys(result).sort().join(',') ===
+    'baselineAllowed,candidateAllowed,cases,changed,generation,reviewId,versionId' &&
+    typeof result.reviewId === 'string' && idPattern.test(result.reviewId) &&
+    result.versionId === versionId && result.generation === 1 && result.cases === 18 &&
+    result.baselineAllowed === 0 && result.candidateAllowed === expectedAllowed &&
+    result.changed === expectedAllowed, 'Unexpected synthetic policy review results.');
+  await expectNotice(page, 'status', 'Synthetic review ready; no active policy change.');
+  await operator(page).getByRole('heading', { name: 'Server simulation · generation 1', exact: true }).waitFor();
+  const metrics = operator(page).locator('dl.operator-metrics');
+  check((await metrics.locator('dt').allTextContents()).join('|') === 'Cases|Baseline allowed|Candidate allowed|Changed' &&
+    (await metrics.locator('dd').allTextContents()).join('|') === '18|0|' + expectedAllowed + '|' + expectedAllowed,
+    'Rendered policy review metrics did not match the fixture and gateway.');
+  const confirm = operator(page).getByRole('checkbox', {
+    name: 'I reviewed these synthetic results and intend to activate this exact version.', exact: true,
+  });
+  check(!await confirm.isChecked() && await policyButton(page, 'Activate reviewed version').isDisabled(),
+    'Activation was not gated on explicit review confirmation.');
+  await assertNoPersistedCredential(page, [token]);
+  return result.reviewId;
+}
+async function policyJourney(page, token) {
+  const editor = policyEditor(page);
+  const source = editor.getByLabel('Declarative draft (JSON)', { exact: true });
+  const confirm = operator(page).getByRole('checkbox', {
+    name: 'I reviewed these synthetic results and intend to activate this exact version.', exact: true,
+  });
+  const policyRequests = [];
+  const captureRequest = request => {
+    if (request.method() !== 'POST') return;
+    const url = new URL(request.url());
+    if (url.origin === origin && url.pathname.includes('/demo/policy/'))
+      policyRequests.push(url.pathname);
+  };
+  page.on('request', captureRequest);
+  try {
+    stage = 'policy visual draft and local validation';
+    check(await policyButton(page, 'Simulate saved version').isDisabled() &&
+      await policyButton(page, 'Activate reviewed version').count() === 0,
+      'Policy simulation or activation was available without a saved draft.');
+    await editor.getByRole('button', { name: 'Add allow', exact: true }).click();
+    const scope = editor.getByRole('combobox', { name: /^Row scope(?:\s|$)/ });
+    await scope.selectOption('actorOwned');
+    check(await scope.inputValue() === 'actorOwned', 'Visual row scope did not update.');
+    await editor.getByLabel('Visible fields (comma separated)', { exact: true }).fill('name,email');
+    await editor.getByLabel('Masked fields (comma separated)', { exact: true }).fill('email');
+    const firstDraft = JSON.parse(await source.inputValue());
+    check(firstDraft.rules.length === 1 && idPattern.test(firstDraft.rules[0].ruleId) &&
+      firstDraft.rules[0].effect === 'allow' && firstDraft.rules[0].scope === 'actorOwned' &&
+      firstDraft.rules[0].resource === 'customer' && firstDraft.rules[0].action === 'read' &&
+      firstDraft.rules[0].requiredRole === 'reader' && firstDraft.rules[0].requiredPurpose === 'support' &&
+      firstDraft.rules[0].fields.join(',') === 'name,email' && firstDraft.rules[0].maskedFields.join(',') === 'email',
+      'Visual policy draft did not synchronize to declarative JSON.');
+    check(policyRequests.length === 0, 'Local editor unexpectedly contacted a policy mutation route.');
+
+    stage = 'save and review actor-owned candidate without activation';
+    const actorRule = { effect:'allow', role:'reader', scope:'actor-owned', fields:['name','email'], maskedFields:['email'] };
+    const firstVersion = await saveDraft(page, token, [actorRule]);
+    const firstReview = await simulateDraft(page, token, firstVersion, 2);
+    await confirm.check();
+    check(await policyButton(page, 'Activate reviewed version').isEnabled(),
+      'Explicit confirmation did not enable activation.');
+
+    stage = 'invalidate confirmed review on declarative edit';
+    const nextDraft = { rules: [{ ...firstDraft.rules[0], scope:'workspace' }] };
+    await source.fill(JSON.stringify(nextDraft, null, 2));
+    await operator(page).getByRole('heading', { name: /^Server simulation/ }).waitFor({ state: 'hidden' });
+    check(await confirm.count() === 0 && await policyButton(page, 'Activate reviewed version').count() === 0 &&
+      await policyButton(page, 'Save new draft').isDisabled() && await policyButton(page, 'Simulate saved version').isDisabled(),
+      'Unapplied declarative changes left stale confirmation or enabled policy actions.');
+    await editor.getByRole('button', { name: 'Apply JSON', exact: true }).click();
+    check(await scope.inputValue() === 'workspace', 'Declarative scope did not update the visual editor.');
+    check(await policyButton(page, 'Save new draft').isEnabled() && await policyButton(page, 'Simulate saved version').isDisabled() &&
+      await policyButton(page, 'Activate reviewed version').count() === 0,
+      'Changed draft did not require a new save and review.');
+    check(policyRequests.length === 2, 'Editing or confirming caused an unexpected policy request.');
+
+    stage = 'save and review updated workspace candidate';
+    const secondVersion = await saveDraft(page, token, [{ ...actorRule, scope:'workspace' }]);
+    check(secondVersion !== firstVersion, 'New draft did not receive a new immutable version.');
+    const secondReview = await simulateDraft(page, token, secondVersion, 4);
+    check(firstReview !== secondReview, 'New review reused a previous review ID.');
+
+    stage = 'deny unauthenticated, cross-workspace and invalid policy requests';
+    await policyDenial(page, 'simulate', 401, { versionId: secondVersion });
+    await policyDenial(page, 'activate', 403, { reviewId: secondReview }, token, foreignWorkspace);
+    await policyDenial(page, 'activate', 400, { reviewId: secondReview, extra: true }, token);
+    check(policyRequests.length === 4 && !await confirm.isChecked() &&
+      await policyButton(page, 'Activate reviewed version').isDisabled(),
+      'Policy review changed without an explicit browser confirmation.');
+
+    stage = 'explicitly confirm and activate only the exact second review';
+    await confirm.check();
+    check(await policyButton(page, 'Activate reviewed version').isEnabled(),
+      'Explicit confirmation did not enable reviewed activation.');
+    await clickResponse(page, policyButton(page, 'Activate reviewed version'),
+      'POST', policyPath('activate'), 204, 'Bearer ' + token, { reviewId: secondReview });
+    await expectNotice(page, 'status', 'Server confirmed reviewed policy activation.');
+    check(await confirm.count() === 0 && await policyButton(page, 'Activate reviewed version').count() === 0,
+      'Consumed review or confirmation remained available after activation.');
+    check(policyRequests.join('|') === ['drafts','simulate','drafts','simulate','activate'].map(operation => policyPath(operation)).join('|'),
+      'Unexpected browser policy mutation sequence.');
+
+    stage = 'reject stale and consumed reviews after activation';
+    await policyDenial(page, 'activate', 409, { reviewId: firstReview }, token);
+    await policyDenial(page, 'activate', 409, { reviewId: secondReview }, token);
+    await assertNoPersistedCredential(page, [token]);
+  } finally { page.off('request', captureRequest); }
+}
 const fixtures = [
   { mode: 'Full', stock: 5, tail: 'replay?stock=5', steps: [
     [1, 'Pending', 0, 'Pending', 0, 5, false, false, 'Same recorded outcome'],
@@ -323,6 +479,7 @@ try {
   // Restore a visible comparison so logout must remove both proof and result.
   stage = 'restore private result before logout';
   await model(page, token, fixtures[0], evidenceIds);
+  await policyJourney(page, token);
   stage = 'revoke and clear private state';
   await clickResponse(page, operator(page).getByRole('button', { name: 'Revoke and sign out', exact: true }),
     'POST', prefix + 'session/revoke', 204, 'Bearer ' + token);
@@ -330,11 +487,12 @@ try {
   await expectSignedOut(page);
   await assertNoPersistedCredential(page, [token]);
   await apiStatus(page, orderPath(), 403, token);
+  await policyDenial(page, 'simulate', 403, { versionId: absent }, token);
   stage = 'verify reload remains signed out';
   await page.reload();
   await expectSignedOut(page);
   await assertNoPersistedCredential(page, [token]);
-  console.log('Private operator browser journey passed real session, full/selective replay, recovery/duplicate fault, scope denial, unchanged observed evidence, revocation and storage isolation.');
+  console.log('Private operator browser journey passed real session, full/selective replay, recovery/duplicate fault, scope denial, unchanged observed evidence, visual/declarative policy save, synthetic review, confirmed activation, stale review denial, revocation and storage isolation.');
 } catch (error) {
   // Playwright errors can contain sensitive request headers or input values.
   console.error('Private operator browser journey failed at ' + stage + '. ' +
@@ -343,3 +501,4 @@ try {
 } finally {
   await browser?.close();
 }
+

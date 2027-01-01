@@ -52,9 +52,9 @@ There is no automatic activation, retry, or rollback. Any unconfirmed activation
 must be investigated and reviewed again; this is not public signup or a production
 readiness claim. Local Node tests cover strict origin, request route/header/body
 contracts, review validation, expiry and revocation. Actual gateway HTTP/PG tests
-remain the backend security evidence. The private order replay/fault journey also
-has a disposable real browser CI test (below); other private operator workflows
-and secure hosted integration remain pending.
+remain the backend security evidence. The private replay/fault and policy workflows have a disposable real browser
+CI test (below); other private operator workflows and secure hosted integration
+remain pending.
 
 ## Private operator lineage (CG-10a)
 
@@ -114,7 +114,7 @@ with enough action budget, check the modeled steps and outcomes, then verify
 that expiry and End clear the results. Verify the disabled build and the
 standard HTTP development page omit the controls.
 
-## Private order replay browser acceptance (CG-15)
+## Private replay and policy browser acceptance (CG-04/15)
 
 The browser workflow builds the actual anonymous console and runs its existing
 journey unchanged, then separately builds the actual private opt-in console
@@ -124,9 +124,15 @@ orders in two workspaces, a random disposable operator proof and signing key,
 and a local test-only certificate. The private controls exercise actual
 full/selective replay and registered fault requests, rendered comparison
 evidence, missing/foreign order denial, revocation and session isolation.
-No real account or service is contacted. The private build is not the hosted
-anonymous build, and this test is not a public deployment or full policy,
-historical branch or replay acceptance claim.
+The same private test additionally seeds immutable default-deny policy baselines
+in both workspaces, uses real draft, simulation and explicit reviewed activation
+routes, verifies that declarative edits invalidate stale review controls, checks
+unauthenticated, foreign and stale-review denials, and checks that the committed
+active pointer references exactly one new review at the prior generation.
+It compares all foreign policy rows as well as the unchanged commerce/outbox
+rows. No real account or service is contacted. The private build is not the hosted
+anonymous build; this is not a public deployment or full policy, historical
+branch or replay acceptance claim.
 
 To reproduce in an isolated development environment with Docker, .NET 10,
 Node 24, OpenSSL and installed Playwright chromium, build the gateway in Release,
