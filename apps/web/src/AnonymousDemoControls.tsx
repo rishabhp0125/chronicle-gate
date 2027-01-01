@@ -7,6 +7,15 @@ import {
 type Operation = 'start' | 'verify' | 'verify-run' | 'download-run' | 'end' | DemoScenarioSlug;
 type Notice = { text: string; error?: boolean };
 
+const guidedDescriptions: Record<DemoScenarioSlug, string> = {
+  'agent-over-permission': 'Compare broad tool access with a scoped credential and a restricted grant.',
+  'sensitive-field-exposure': 'Inspect which fields a restricted policy candidate exposes or masks.',
+  'duplicate-order': 'Check whether repeated delivery consumes inventory more than once.',
+  'payment-outage': 'Compare modeled recovery with a longer simulated outage.',
+  'cross-tenant-attempt': 'Check foreign-tenant denial alongside the permitted local control.',
+  'policy-regression': 'Review a proposed policy regression without changing the baseline.',
+};
+
 const policyReasons = [
   'Invalid context', 'Tenant mismatch', 'Explicit deny', 'No matching allow',
   'No visible fields', 'Allowed',
@@ -103,7 +112,39 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
   const [pending, setPending] = useState<Operation | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [result, setResult] = useState<DemoScenarioResult | null>(null);
+  // null is the open sandbox; the array length represents the completed walkthrough.
+  const [guidedStep, setGuidedStep] = useState<number | null>(null);
+  const [verifiedRunId, setVerifiedRunId] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
+
+  const guided = guidedStep !== null;
+  const guidedScenario = guidedStep === null ? undefined : demoScenarios[guidedStep];
+  const canAdvance = !!guidedScenario && result?.scenario === guidedScenario.slug &&
+    result.passed && result.runId === verifiedRunId;
+
+  function leaveGuidedMode() {
+    if (request.current) return;
+    setGuidedStep(null);
+    setVerifiedRunId(null);
+    setResult(null);
+    setNotice(null);
+  }
+
+  function startGuidedMode() {
+    if (!scope || request.current || Date.now() >= scope.expiresAt) return;
+    setGuidedStep(0);
+    setVerifiedRunId(null);
+    setResult(null);
+    setNotice(null);
+  }
+
+  function advanceGuidedMode() {
+    if (!scope || request.current || Date.now() >= scope.expiresAt || !canAdvance || guidedStep === null) return;
+    setGuidedStep(guidedStep + 1);
+    setVerifiedRunId(null);
+    if (guidedStep + 1 < demoScenarios.length) setResult(null);
+    setNotice(null);
+  }
 
   useEffect(() => {
     function forgetOnPageHide() {
@@ -112,6 +153,8 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
       client.forget();
       setScope(null);
       setResult(null);
+      setGuidedStep(null);
+      setVerifiedRunId(null);
       setPending(null);
       setNotice(null);
     }
@@ -136,6 +179,8 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
       client.forget();
       setScope(null);
       setResult(null);
+      setGuidedStep(null);
+      setVerifiedRunId(null);
       setPending(null);
       setNotice({ text: 'The demo session expired. Start a new session to continue.' });
     }
@@ -157,6 +202,8 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
     if (operation === 'end') {
       setScope(null);
       setResult(null);
+      setGuidedStep(null);
+      setVerifiedRunId(null);
     }
 
     try {
@@ -168,12 +215,19 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
         const next = await (operation === 'start' ? client.start(signal) : client.verify(signal));
         if (request.current === controller) {
           setScope(next);
+          if (operation === 'start') {
+            setResult(null);
+            setGuidedStep(null);
+            setVerifiedRunId(null);
+          }
           setNotice({ text: operation === 'start' ? 'Demo session started.' : 'The gateway confirmed the session is active.' });
         }
       } else if (operation === 'verify-run') {
         if (!result) return;
+        setVerifiedRunId(null);
         await client.verifySavedRun(result, signal);
         if (request.current === controller) {
+          if (guidedScenario?.slug === result.scenario && result.passed) setVerifiedRunId(result.runId);
           setNotice({ text: 'Saved run verified.' });
         }
       } else if (operation === 'download-run') {
@@ -195,6 +249,7 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
           window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
       } else {
+        setVerifiedRunId(null);
         setResult(null);
         const next = await client.runScenario(operation, signal);
         if (request.current === controller) {
@@ -204,6 +259,7 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
       }
     } catch (error) {
       if (request.current !== controller) return;
+      setVerifiedRunId(null);
       const message = error instanceof AnonymousDemoError ? error.message : 'The demo request failed.';
       if (operation === 'end') {
         setNotice({ text: `The local session was cleared. Revocation could not be confirmed. ${message}`, error: true });
@@ -211,6 +267,7 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
         if (error instanceof AnonymousDemoError && (error.code === 'inactive' || error.code === 'invalid')) {
           setScope(null);
           setResult(null);
+          setGuidedStep(null);
         }
         setNotice({ text: message, error: true });
       }
@@ -253,7 +310,24 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
             <h3 id="anonymous-demo-scenarios-heading">Synthetic scenarios</h3>
             <p>Each run evaluates a predefined fixture. Modeled steps describe synthetic behavior. When available, the execution trace measures the fixture run inside the gateway.</p>
             <div className="anonymous-demo-actions">
-              {demoScenarios.map(({ slug, label }) => (
+              {guided ? (
+                <button type="button" disabled={pending !== null} onClick={leaveGuidedMode}>Return to open sandbox</button>
+              ) : (
+                <button type="button" disabled={pending !== null} onClick={startGuidedMode}>Start guided walkthrough</button>
+              )}
+            </div>
+            {guided && (
+              <section aria-labelledby="anonymous-demo-guided-heading">
+                <h4 id="anonymous-demo-guided-heading">Guided walkthrough</h4>
+                {guidedScenario ? <>
+                  <p>Scenario {(guidedStep ?? 0) + 1} of {demoScenarios.length}</p>
+                  <p>{guidedDescriptions[guidedScenario.slug]}</p>
+                  <p>Run this scenario, inspect its results, and verify the saved run before continuing.</p>
+                </> : <p>Guided walkthrough complete</p>}
+              </section>
+            )}
+            <div className="anonymous-demo-actions">
+              {(guided ? (guidedScenario ? [guidedScenario] : []) : demoScenarios).map(({ slug, label }) => (
                 <button type="button" key={slug} disabled={pending !== null} onClick={() => void run(slug)}>
                   {pending === slug ? `Running ${label.toLowerCase()}…` : label}
                 </button>
@@ -270,6 +344,13 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
                 </button>
               </div>
             </>}
+            {canAdvance && (
+              <div className="anonymous-demo-actions">
+                <button type="button" disabled={pending !== null} onClick={advanceGuidedMode}>
+                  {guidedStep === demoScenarios.length - 1 ? 'Finish walkthrough' : 'Next scenario'}
+                </button>
+              </div>
+            )}
           </section>
         )}
       </div>
