@@ -132,7 +132,84 @@ export function parseLineage(value:unknown,expectedNode:string,traversal?:Lineag
   return {...neighborhood,direction:traversal.direction,depth:traversal.depth};
 }
 
-async function readLineageBody(response:Response):Promise<unknown> {
+export const orderModes = ['Full','Selective','Fault'] as const;
+export const orderFaultKinds = ['PaymentOutage','PaymentRecovery','DuplicateEvent'] as const;
+const orderStates = ['Pending','Paid','SoldOut','Exhausted'] as const;
+export const orderMaxStock = 1000;
+export const orderMaxAttempts = 3;
+const orderMaxQuantity = 100;
+const orderByteLimit = 8192;
+export type OrderSandboxRequest =
+  {mode:'Full';stock:number} |
+  {mode:'Selective';stock:number;anchor:number;through:number} |
+  {mode:'Fault';stock:number;attempt:number;kind:typeof orderFaultKinds[number]};
+type OrderState = typeof orderStates[number];
+export type OrderSandboxStep = {
+  attempt:number;observedEventId:string;observedState:OrderState;observedConsumedUnits:number;
+  simulatedState:OrderState;simulatedConsumedUnits:number;simulatedStockAfter:number;
+  skippedAfterTerminal:boolean;duplicateIgnored:boolean;
+};
+export type OrderSandboxResult = {
+  orderId:string;mode:typeof orderModes[number];assumedStock:number;steps:OrderSandboxStep[];
+};
+function boundedInt(value:unknown,min:number,max:number):value is number {
+  return typeof value==='number'&&Number.isInteger(value)&&value>=min&&value<=max;
+}
+function orderPath(orderId:string, request:OrderSandboxRequest):string {
+  if(!id(orderId))throw new Error('Enter a valid synthetic order UUID.');
+  if(!boundedInt(request.stock,0,orderMaxStock))throw new Error('Enter hypothetical stock from 0 to 1000.');
+  const query=new URLSearchParams({stock:String(request.stock)});
+  if(request.mode==='Selective'){
+    if(!boundedInt(request.anchor,1,orderMaxAttempts-1)||
+      !boundedInt(request.through,request.anchor+1,orderMaxAttempts))
+      throw new Error('Choose a non-empty replay window after an observed pending attempt.');
+    query.set('anchor',String(request.anchor));query.set('through',String(request.through));
+  }else if(request.mode==='Fault'){
+    if(!boundedInt(request.attempt,1,orderMaxAttempts)||!member(orderFaultKinds,request.kind))
+      throw new Error('Choose a supported fault and an observed attempt from 1 to 3.');
+    query.set('attempt',String(request.attempt));query.set('kind',request.kind);
+  }else if(request.mode!=='Full')throw new Error('Choose a supported simulation mode.');
+  return 'orders/'+orderId.toLowerCase()+(request.mode==='Fault'?'/fault?':'/replay?')+query;
+}
+export function parseOrderSandbox(value:unknown,expectedOrder:string,request:OrderSandboxRequest):OrderSandboxResult {
+  orderPath(expectedOrder,request);
+  const {orderId,mode,assumedStock,steps}=object(value,['orderId','mode','assumedStock','steps']);
+  if(!id(orderId)||orderId.toLowerCase()!==expectedOrder.toLowerCase()||mode!==request.mode||
+    assumedStock!==request.stock||!Array.isArray(steps)||steps.length<1||steps.length>orderMaxAttempts||
+    (request.mode==='Selective'&&steps.length!==request.through-request.anchor)||
+    (request.mode==='Fault'&&request.attempt>steps.length))
+    throw new Error('Unexpected operator response.');
+  const evidence=new Set<string>();
+  let previous:OrderSandboxStep|undefined;
+  const start=request.mode==='Selective'?request.anchor+1:1;
+  const verified=steps.map((raw,index):OrderSandboxStep=>{
+    const {attempt,observedEventId,observedState,observedConsumedUnits,simulatedState,simulatedConsumedUnits,
+      simulatedStockAfter,skippedAfterTerminal,duplicateIgnored}=object(raw,['attempt','observedEventId','observedState',
+      'observedConsumedUnits','simulatedState','simulatedConsumedUnits','simulatedStockAfter',
+      'skippedAfterTerminal','duplicateIgnored']);
+    if(!boundedInt(attempt,1,orderMaxAttempts)||attempt!==start+index||!id(observedEventId)||!member(orderStates,observedState)||!member(orderStates,simulatedState)||
+      !boundedInt(observedConsumedUnits,0,orderMaxQuantity)||!boundedInt(simulatedConsumedUnits,0,orderMaxQuantity)||
+      !boundedInt(simulatedStockAfter,0,request.stock)||typeof skippedAfterTerminal!=='boolean'||typeof duplicateIgnored!=='boolean'||
+      evidence.has(observedEventId.toLowerCase())||(observedState==='Paid')!==(observedConsumedUnits>0)||
+      (simulatedState==='Paid')!==(simulatedConsumedUnits>0)||previous&&previous.observedState!=='Pending'||
+      (observedState==='Pending'&&attempt===orderMaxAttempts)||(observedState==='Exhausted'&&attempt!==orderMaxAttempts))
+      throw new Error('Unexpected operator response.');
+    const terminal=previous!==undefined&&previous.simulatedState!=='Pending';
+    if(skippedAfterTerminal!==terminal||(terminal&&request.mode!=='Fault')||
+      (terminal&&(simulatedState!==previous?.simulatedState||simulatedConsumedUnits!==previous?.simulatedConsumedUnits))||
+      (!terminal&&((simulatedState==='Pending'&&attempt===orderMaxAttempts)||(simulatedState==='Exhausted'&&attempt!==orderMaxAttempts)))||
+      simulatedStockAfter!==request.stock-simulatedConsumedUnits||
+      duplicateIgnored!==(request.mode==='Fault'&&request.kind==='DuplicateEvent'&&request.attempt===attempt&&!terminal))
+      throw new Error('Unexpected operator response.');
+    evidence.add(observedEventId.toLowerCase());
+    previous={attempt,observedEventId:observedEventId.toLowerCase(),observedState,observedConsumedUnits,
+      simulatedState,simulatedConsumedUnits,simulatedStockAfter,skippedAfterTerminal,duplicateIgnored};
+    return previous;
+  });
+  return {orderId:orderId.toLowerCase(),mode:request.mode,assumedStock:request.stock,steps:verified};
+}
+
+async function readBoundedBody(response:Response,byteLimit:number):Promise<unknown> {
   const reader=response.body?.getReader();
   if(!reader)throw new Error('Unexpected operator response.');
   const decoder=new TextDecoder('utf-8',{fatal:true});
@@ -142,7 +219,7 @@ async function readLineageBody(response:Response):Promise<unknown> {
       const {done,value}=await reader.read();
       if(done)break;
       size+=value.byteLength;
-      if(size>lineageByteLimit)throw new Error('Response limit exceeded.');
+      if(size>byteLimit)throw new Error('Response limit exceeded.');
       body+=decoder.decode(value,{stream:true});
     }
     return JSON.parse(body+decoder.decode()) as unknown;
@@ -154,10 +231,10 @@ async function readLineageBody(response:Response):Promise<unknown> {
 
 export class OperatorGatewayError extends Error {
   readonly status: number;
-  constructor(status: number) {
+  constructor(status: number, missing = 'Lineage node unavailable.') {
     super(status===401||status===403?'Operator authorization denied.':
       status===409?'The review or draft is stale or unavailable. Review again.':
-      status===404?'Lineage node unavailable.':
+      status===404?missing:
       status===429?'Operator request limit reached. Try later.':'Operator gateway did not accept the request.');
     this.status=status;
   }
@@ -206,9 +283,22 @@ export class OperatorClient {
     if(traversal&&!validTraversal(traversal))throw new Error('Choose a lineage direction and a depth from 1 to 4.');
     const query=traversal?'?'+new URLSearchParams({direction:traversal.direction,depth:String(traversal.depth)}):'';
     const response=await this.#get('lineage/'+root+query,signal);
-    const value=await readLineageBody(response);
+    const value=await readBoundedBody(response,lineageByteLimit);
     if(signal.aborted)throw new Error('Operator request could not be confirmed.');
     return parseLineage(value,root,traversal);
+  }
+  async orderSandbox(orderId:string,request:OrderSandboxRequest,signal:AbortSignal):Promise<OrderSandboxResult>{
+    const path=orderPath(orderId,request);
+    let response:Response;
+    try{response=await this.#get(path,signal);}
+    catch(error){
+      if(error instanceof OperatorGatewayError&&error.status===404)throw new OperatorGatewayError(404,'Synthetic order unavailable.');
+      throw error;
+    }
+    const value=await readBoundedBody(response,orderByteLimit);
+    if(signal.aborted)throw new Error('Operator request could not be confirmed.');
+    this.#bearer(); // Do not return private evidence once the in-memory session has expired or been forgotten.
+    return parseOrderSandbox(value,orderId,request);
   }
   async #post(path:'session'|'session/revoke'|'policy/drafts'|'policy/simulate'|'policy/activate',
       authorization:string, expected:number, signal:AbortSignal, body?:object):Promise<unknown>{

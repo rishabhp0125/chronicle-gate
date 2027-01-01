@@ -24,6 +24,21 @@ public sealed class OrderHistoryRepository(Guid authorizedWorkspaceId, NpgsqlDat
         await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, tx))
             await readOnly.ExecuteNonQueryAsync(ct);
 
+        var history = await ReadInTransactionAsync(workspace, orderId, tx, ct);
+        await tx.CommitAsync(ct);
+        return history;
+    }
+
+    // Gateway callers may hold current grant and live-session row locks in this
+    // same repeatable-read snapshot. Only reads here; the caller owns commit.
+    public static async Task<OrderReplayHistory?> ReadInTransactionAsync(Guid workspace, Guid orderId,
+        NpgsqlTransaction tx, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(tx);
+        if (workspace == Guid.Empty || orderId == Guid.Empty ||
+            tx.IsolationLevel != IsolationLevel.RepeatableRead || tx.Connection is not NpgsqlConnection connection)
+            throw new ArgumentException("Scoped repeatable-read transaction required.");
+
         NpgsqlCommand Query(string sql)
         {
             var q = new NpgsqlCommand(sql, connection, tx);
@@ -75,7 +90,6 @@ public sealed class OrderHistoryRepository(Guid authorizedWorkspaceId, NpgsqlDat
         var history = SyntheticOrderReducer.Reconstruct(identity, steps);
         if (history.Latest.Attempt != persistedAttempts || history.Latest.State != persistedState)
             throw new InvalidOperationException("Recorded history does not match persisted current order state.");
-        await tx.CommitAsync(ct);
         return history;
     }
 }
