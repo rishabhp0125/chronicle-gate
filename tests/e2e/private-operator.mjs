@@ -40,11 +40,17 @@ async function expectNotice(page, role, message) {
   check(await notice.innerText() === message, 'Unexpected operator notice.');
 }
 async function clickResponse(page, button, method, path, expected, authorization) {
-  const [response] = await Promise.all([
-    page.waitForResponse(response =>
-      response.url() === origin + path && response.request().method() === method),
-    button.click(),
-  ]);
+  let response;
+  try {
+    [response] = await Promise.all([
+      page.waitForResponse(response =>
+        response.url() === origin + path && response.request().method() === method),
+      button.click().catch(() => { throw new JourneyError('Credential or simulation form button could not be activated.'); }),
+    ]);
+  } catch (error) {
+    if (error instanceof JourneyError) throw error;
+    throw new JourneyError('Expected real gateway response was not observed after form activation.');
+  }
   check(response.status() === expected, 'Unexpected gateway response status.');
   check(!response.fromServiceWorker(), 'Gateway response came from a service worker.');
   check(/\bno-store\b/i.test(await response.headerValue('cache-control') ?? ''), 'Gateway response was cacheable.');
@@ -89,14 +95,19 @@ async function open(page) {
 }
 async function logIn(page, targetWorkspace = workspace, expected = 201) {
   const section = operator(page);
-  await section.getByLabel('Workspace UUID', { exact: true }).fill(targetWorkspace);
-  await section.getByLabel('Operator bootstrap', { exact: true }).fill(bootstrap);
+  const workspaceInput = section.getByLabel('Workspace UUID', { exact: true });
+  const bootstrapInput = section.locator('input[type=password]');
+  try { await workspaceInput.fill(targetWorkspace); await bootstrapInput.fill(bootstrap); }
+  catch { throw new JourneyError('Private operator form inputs could not be filled.'); }
+  check(await workspaceInput.evaluate(el => el.validity.valid) && await bootstrapInput.evaluate(el => el.validity.valid),
+    'Private operator form inputs failed native validation.');
   const response = await clickResponse(page, section.getByRole('button', { name: 'Start session', exact: true }),
     'POST', '/api/workspaces/' + targetWorkspace + '/demo/session', expected, 'ChronicleGateDemo ' + bootstrap);
   if (expected !== 201) {
-    await expectNotice(page, 'alert', 'Operator authorization denied.');
+    try { await expectNotice(page, 'alert', 'Operator authorization denied.'); }
+    catch { throw new JourneyError('Denied response did not produce expected operator alert.'); }
     await expectSignedOut(page);
-    check(await section.getByLabel('Operator bootstrap', { exact: true }).inputValue() === '',
+    check(await bootstrapInput.inputValue() === '',
       'Bootstrap input was not cleared.');
     await assertNoPersistedCredential(page);
     return;
@@ -104,7 +115,8 @@ async function logIn(page, targetWorkspace = workspace, expected = 201) {
   const body = await response.json();
   check(typeof body.accessToken === 'string' && tokenPattern.test(body.accessToken), 'Invalid operator session token shape.');
   check(Date.parse(body.expiresAt) > Date.now(), 'Invalid operator session expiry.');
-  await expectNotice(page, 'status', 'Private operator session started.');
+  try { await expectNotice(page, 'status', 'Private operator session started.'); }
+  catch { throw new JourneyError('Session response did not produce expected operator status.'); }
   await replay(page).waitFor();
   await assertNoPersistedCredential(page, [body.accessToken]);
   return body.accessToken;
