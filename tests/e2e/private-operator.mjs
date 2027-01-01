@@ -151,18 +151,35 @@ async function logIn(page, targetWorkspace = workspace, expected = 201) {
   await assertNoPersistedCredential(page, [body.accessToken]);
   return body.accessToken;
 }
+// A wrapping label around a native select may include option text when Playwright
+// computes getByLabel text. Match the semantic combobox and label prefix instead.
+async function selectReplayOption(section, label, value) {
+  const control = section.getByRole('combobox', { name: new RegExp('^' + label + '(?:\\s|$)') });
+  try {
+    await control.selectOption(value);
+    check(await control.inputValue() === value, 'Replay option was not selected: ' + label + '.');
+  } catch (error) {
+    if (error instanceof JourneyError) throw error;
+    throw new JourneyError('Could not select replay option: ' + label + '.');
+  }
+}
+async function fillReplayInputs(section, id, stock) {
+  try { await section.getByLabel('Synthetic order UUID', { exact: true }).fill(id); }
+  catch { throw new JourneyError('Could not fill synthetic order UUID.'); }
+  try { await section.getByLabel('Hypothetical stock at replay start', { exact: true }).fill(String(stock)); }
+  catch { throw new JourneyError('Could not fill hypothetical stock.'); }
+}
 async function model(page, token, fixture, evidenceIds) {
   const section = replay(page);
-  await section.getByLabel('Synthetic order UUID', { exact: true }).fill(order);
-  await section.getByLabel('Hypothetical stock at replay start', { exact: true }).fill(String(fixture.stock));
-  await section.getByLabel('Simulation mode', { exact: true }).selectOption(fixture.mode);
+  await fillReplayInputs(section, order, fixture.stock);
+  await selectReplayOption(section, 'Simulation mode', fixture.mode);
   if (fixture.mode === 'Selective') {
-    await section.getByLabel('Start after pending attempt', { exact: true }).selectOption('1');
-    await section.getByLabel('End at observed attempt', { exact: true }).selectOption('2');
+    await selectReplayOption(section, 'Start after pending attempt', '1');
+    await selectReplayOption(section, 'End at observed attempt', '2');
   }
   if (fixture.mode === 'Fault') {
-    await section.getByLabel('Observed attempt to inject', { exact: true }).selectOption(String(fixture.inject));
-    await section.getByLabel('Registered fault', { exact: true }).selectOption(fixture.fault);
+    await selectReplayOption(section, 'Observed attempt to inject', String(fixture.inject));
+    await selectReplayOption(section, 'Registered fault', fixture.fault);
   }
   const response = await clickResponse(page, section.getByRole('button', { name: 'Run isolated simulation', exact: true }),
     'GET', orderPath(order, fixture.tail), 200, 'Bearer ' + token);
@@ -171,9 +188,11 @@ async function model(page, token, fixture, evidenceIds) {
     result.orderId === order && result.mode === fixture.mode && result.assumedStock === fixture.stock &&
     Array.isArray(result.steps) && result.steps.length === fixture.steps.length,
     'Unexpected replay envelope or mode.');
-  await expectNotice(page, 'status', 'Isolated synthetic simulation completed. No live effects.');
+  try { await expectNotice(page, 'status', 'Isolated synthetic simulation completed. No live effects.'); }
+  catch { throw new JourneyError('Replay response did not produce expected completion notice.'); }
   const table = section.getByRole('table', { name: 'Observed evidence versus simulated outcome', exact: true });
-  await table.waitFor();
+  try { await table.waitFor(); }
+  catch { throw new JourneyError('Replay result table was not rendered.'); }
   const rows = table.locator('tbody tr');
   check(await rows.count() === fixture.steps.length, 'Rendered result had unexpected attempt count.');
   for (const [index, expected] of fixture.steps.entries()) {
@@ -206,9 +225,8 @@ async function model(page, token, fixture, evidenceIds) {
 }
 async function missing(page, token, id) {
   const section = replay(page);
-  await section.getByLabel('Synthetic order UUID', { exact: true }).fill(id);
-  await section.getByLabel('Hypothetical stock at replay start', { exact: true }).fill('5');
-  await section.getByLabel('Simulation mode', { exact: true }).selectOption('Full');
+  await fillReplayInputs(section, id, 5);
+  await selectReplayOption(section, 'Simulation mode', 'Full');
   const response = await clickResponse(page, section.getByRole('button', { name: 'Run isolated simulation', exact: true }),
     'GET', orderPath(id), 404, 'Bearer ' + token);
   await expectNotice(page, 'alert', 'Synthetic order unavailable.');
