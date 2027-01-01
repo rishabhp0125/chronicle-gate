@@ -96,7 +96,7 @@ internal static class CounterexampleBuilder
             symbols.Add(value, token);
             return token;
         }
-        // Every other rule only ever keeps events whose type it names itself.
+        // Every other rule only ever keeps local events whose type it names itself.
         var declaredTypes = rule is TenantBoundaryRule tenant
             ? tenant.ResourceFields.Select(x => x.EventType).ToHashSet(StringComparer.Ordinal) : null;
         var fields = rule.EvidenceFields.ToHashSet(StringComparer.Ordinal);
@@ -108,12 +108,21 @@ internal static class CounterexampleBuilder
         for (var i = 0; i < ordered.Length; i++)
         {
             var e = ordered[i];
+            if (e.WorkspaceId != original.WorkspaceId)
+            {
+                // Only the fact that a foreign event was present. Its type, fields, actor and time stay out.
+                events[i] = new(Id(e.EventId), Id(e.WorkspaceId), i + 1, "foreign-event", Id(e.SubjectId), null, null,
+                    new Dictionary<string, EvidenceValue>());
+                continue;
+            }
             var values = new Dictionary<string, EvidenceValue>(StringComparer.Ordinal);
             foreach (var name in e.Fields.Keys.Where(fields.Contains).Order(StringComparer.Ordinal))
                 values.Add(name, e.Fields[name] switch
                 {
                     EvidenceValue.Symbol v => new EvidenceValue.Symbol(Symbol(v.Name)),
                     EvidenceValue.Reference v => new EvidenceValue.Reference(Id(v.Id)),
+                    // A tenant rule compares references only, so any other value here is an unneeded payload.
+                    _ when rule is TenantBoundaryRule => new EvidenceValue.Unknown(),
                     var v => v
                 });
             events[i] = new(Id(e.EventId), Id(e.WorkspaceId), i + 1,

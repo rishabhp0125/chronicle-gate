@@ -85,6 +85,29 @@ public sealed class EvidenceAdapterTests
     }
 
     [Fact]
+    public void MaskingIsNeverClaimedFromTheDisplayedValue()
+    {
+        var policy = new PolicyVersion(Workspace, Ref(20), Ref(21), [new PolicyRule(Ref(22), RuleEffect.Allow, "customer", "read",
+            "agent", "support", RowScope.Workspace, ["masked", "literal", "plain", "empty"], ["masked"])]);
+        var context = new TrustedPolicyContext(Workspace, Agent, true, "customer", "read", "support", ["agent"]);
+        var row = new TrustedPolicyRow(Workspace, null, "customer", new Dictionary<string, string?>
+            { ["masked"] = "raw-secret", ["literal"] = PolicyEvaluator.Mask, ["plain"] = "visible-raw", ["empty"] = null });
+        var decision = PolicyEvaluator.Evaluate(policy, context, row);
+        Assert.Equal(decision.Fields["masked"], decision.Fields["literal"]); // Indistinguishable in the decision.
+        var events = PolicyDecisionEvidence.Describe(context, row, decision, Ref(30)).Select((e, i) =>
+            new EvidenceEvent(Ref(40 + i), Workspace, i, e.Type, e.SubjectId, e.ActorId, null, e.Fields)).ToArray();
+        EvidenceValue Masked(string field) => events.Single(x => x.Fields.TryGetValue(PolicyDecisionEvidence.Field, out var v) &&
+            v == Sym(field)).Fields[PolicyDecisionEvidence.Masked];
+        Assert.Equal(new EvidenceValue.Unknown(), Masked("masked"));
+        Assert.Equal(new EvidenceValue.Unknown(), Masked("literal"));
+        Assert.Equal(new EvidenceValue.Flag(false), Masked("plain"));
+        Assert.Equal(new EvidenceValue.Flag(false), Masked("empty"));
+        var json = new EvidenceTrace(Workspace, events, EvidenceCompleteness.Complete, EvidenceOrdering.RecordedSequence,
+            EvidenceProvenance.Simulated).ToCanonicalJson();
+        foreach (var raw in new[] { "raw-secret", "visible-raw", PolicyEvaluator.Mask }) Assert.DoesNotContain(raw, json);
+    }
+
+    [Fact]
     public void DeniedForeignRowIsRecordedAsACrossTenantAttempt()
     {
         var policy = new PolicyVersion(Workspace, Ref(20), Ref(21), []);

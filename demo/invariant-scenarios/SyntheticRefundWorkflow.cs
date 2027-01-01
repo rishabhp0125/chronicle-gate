@@ -18,7 +18,16 @@ public sealed record RefundControls(bool RequirePriorApproval, bool EnforceRefun
 }
 
 /// <summary>A proposed policy version plus controls. Never persisted or activated here.</summary>
-public sealed record RefundCandidate(PolicyVersion Policy, RefundControls Controls);
+public sealed record RefundCandidate(PolicyVersion Policy, RefundControls Controls)
+{
+    /// <summary>Covers the controls as well as the policy: the same policy with other controls is another candidate.</summary>
+    public Guid CandidateId => CandidateIdentity.Derive(Policy.VersionId, new Dictionary<string, EvidenceValue>
+    {
+        ["require-prior-approval"] = new EvidenceValue.Flag(Controls.RequirePriorApproval),
+        ["enforce-refundable-balance"] = new EvidenceValue.Flag(Controls.EnforceRefundableBalance),
+        ["ignore-repeated-refund"] = new EvidenceValue.Flag(Controls.IgnoreRepeatedRefund)
+    });
+}
 
 public sealed record RefundState(long CapturedMinor, long RefundedMinor, bool FirstApproved, bool SecondApproved,
     int FirstIssued, int SecondIssued);

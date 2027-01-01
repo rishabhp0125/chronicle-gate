@@ -91,10 +91,12 @@ public sealed class VerificationReport
     internal VerificationReport(EvidenceTrace trace, InvariantRuleSet rules, VerificationLimits limits, InvariantResult[] results)
     {
         WorkspaceId = trace.WorkspaceId;
-        CandidateVersionId = trace.CandidateVersionId;
+        CandidateId = trace.CandidateId;
+        ScenarioId = trace.ScenarioId;
         RuleSetId = rules.RuleSetId;
         RuleSetDigest = rules.Digest;
         EvidenceDigest = trace.Digest;
+        EventsDigest = trace.EventsDigest();
         EventCount = trace.Events.Count;
         Completeness = trace.Completeness;
         Ordering = trace.Ordering;
@@ -105,10 +107,13 @@ public sealed class VerificationReport
 
     public int EngineVersion => InvariantVerifier.Version;
     public Guid WorkspaceId { get; }
-    public Guid? CandidateVersionId { get; }
+    public Guid? CandidateId { get; }
+    public string? ScenarioId { get; }
     public Guid RuleSetId { get; }
     public string RuleSetDigest { get; }
     public string EvidenceDigest { get; }
+    /// <summary>Events only, without the scenario or candidate statement.</summary>
+    public string EventsDigest { get; }
     public int EventCount { get; }
     public EvidenceCompleteness Completeness { get; }
     public EvidenceOrdering Ordering { get; }

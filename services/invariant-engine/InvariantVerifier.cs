@@ -23,10 +23,10 @@ public static class InvariantVerifier
     }
 
     internal static InvariantResult Evaluate(InvariantRule rule, EvidenceTrace trace, VerificationLimits limits,
-        bool explain, CancellationToken ct)
+        bool explain, CancellationToken ct, WorkBudget? total = null)
     {
         ct.ThrowIfCancellationRequested();
-        var run = new RuleRun(trace, new WorkBudget(limits.MaxWorkPerRule), limits.MaxDetailsPerRule, ct);
+        var run = new RuleRun(trace, new WorkBudget(limits.MaxWorkPerRule, total), limits.MaxDetailsPerRule, ct);
         if (rule is not UnsupportedRule && trace.Events.Count > limits.MaxEvents)
             run.Uncertain(UncertaintyReason.EventLimit); // Never evaluate a silently truncated trace.
         else

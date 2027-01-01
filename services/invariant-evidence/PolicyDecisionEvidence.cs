@@ -2,8 +2,9 @@ using ChronicleGate.Policy;
 
 namespace ChronicleGate.Invariants.Evidence;
 
-/// <summary>Converts one actual policy decision into metadata-only evidence. Field names and whether each was
-/// masked are kept; field values never leave the decision.</summary>
+/// <summary>Converts one actual policy decision into metadata-only evidence. Field names are kept;
+/// field values never leave the decision. Masked is false for a value that is visibly not the mask and
+/// Unknown otherwise, so a rule requiring masking is inconclusive rather than wrongly satisfied.</summary>
 public static class PolicyDecisionEvidence
 {
     public const string DecisionEvent = "policy-decision";
@@ -33,7 +34,8 @@ public static class PolicyDecisionEvidence
             events.Add(new(DisclosureEvent, subjectId, actor, new Dictionary<string, EvidenceValue>
             {
                 [Field] = new EvidenceValue.Symbol(name),
-                [Masked] = new EvidenceValue.Flag(value == PolicyEvaluator.Mask)
+                // The decision does not say which fields it masked, and a raw value may equal the mask text.
+                [Masked] = value == PolicyEvaluator.Mask ? new EvidenceValue.Unknown() : new EvidenceValue.Flag(false)
             }));
         return events.AsReadOnly();
     }

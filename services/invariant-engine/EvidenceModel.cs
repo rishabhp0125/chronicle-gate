@@ -109,17 +109,20 @@ public enum EvidenceOrdering { Unverified, RecordedSequence }
 public enum EvidenceProvenance { Observed, Simulated }
 
 /// <summary>Immutable bounded evidence for one workspace. Events are held in sequence order whatever
-/// order the caller supplies. The producer states which candidate policy version, if any, generated it.</summary>
+/// order the caller supplies. The trusted producer that ran a registered scenario states which scenario and
+/// candidate generated it; a later consumer cannot relabel it.</summary>
 public sealed class EvidenceTrace
 {
     public const int MaxEvents = 1024;
     private string? digest;
 
     public EvidenceTrace(Guid workspaceId, IEnumerable<EvidenceEvent> events, EvidenceCompleteness completeness,
-        EvidenceOrdering ordering, EvidenceProvenance provenance, Guid? candidateVersionId = null)
+        EvidenceOrdering ordering, EvidenceProvenance provenance, Guid? candidateId = null,
+        string? scenarioId = null)
     {
         ArgumentNullException.ThrowIfNull(events);
-        if (workspaceId == Guid.Empty || candidateVersionId == Guid.Empty || !Enum.IsDefined(completeness) ||
+        if (workspaceId == Guid.Empty || candidateId == Guid.Empty ||
+            scenarioId is not null && !InvariantNames.Valid(scenarioId) || !Enum.IsDefined(completeness) ||
             !Enum.IsDefined(ordering) || !Enum.IsDefined(provenance))
             throw new ArgumentException("Invalid evidence trace.");
         var items = events.Take(MaxEvents + 1).ToArray();
@@ -133,7 +136,8 @@ public sealed class EvidenceTrace
         Completeness = completeness;
         Ordering = ordering;
         Provenance = provenance;
-        CandidateVersionId = candidateVersionId;
+        CandidateId = candidateId;
+        ScenarioId = scenarioId;
     }
 
     public Guid WorkspaceId { get; }
@@ -141,13 +145,14 @@ public sealed class EvidenceTrace
     public EvidenceCompleteness Completeness { get; }
     public EvidenceOrdering Ordering { get; }
     public EvidenceProvenance Provenance { get; }
-    public Guid? CandidateVersionId { get; }
+    public Guid? CandidateId { get; }
+    public string? ScenarioId { get; }
 
     /// <summary>SHA-256 of the canonical form. Identifies content; it is not a signature or proof of origin.</summary>
     public string Digest => digest ??= Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(ToCanonicalJson())));
 
     internal EvidenceTrace With(IEnumerable<EvidenceEvent> events) =>
-        new(WorkspaceId, events, Completeness, Ordering, Provenance, CandidateVersionId);
+        new(WorkspaceId, events, Completeness, Ordering, Provenance, CandidateId, ScenarioId);
 
     public string ToCanonicalJson()
     {
@@ -160,42 +165,66 @@ public sealed class EvidenceTrace
             w.WriteString("completeness", Completeness.ToString());
             w.WriteString("ordering", Ordering.ToString());
             w.WriteString("provenance", Provenance.ToString());
-            if (CandidateVersionId is Guid candidate) w.WriteString("candidateVersionId", candidate);
-            w.WriteStartArray("events");
-            foreach (var e in Events)
-            {
-                w.WriteStartObject();
-                w.WriteString("eventId", e.EventId);
-                w.WriteString("workspaceId", e.WorkspaceId);
-                w.WriteNumber("sequence", e.Sequence);
-                w.WriteString("type", e.Type);
-                w.WriteString("subjectId", e.SubjectId);
-                if (e.ActorId is Guid actor) w.WriteString("actorId", actor);
-                if (e.OccurredAt is DateTimeOffset at) w.WriteString("occurredAt", at);
-                w.WriteStartObject("fields");
-                foreach (var name in e.Fields.Keys.Order(StringComparer.Ordinal))
-                {
-                    w.WriteStartObject(name);
-                    switch (e.Fields[name])
-                    {
-                        case EvidenceValue.Integer v: w.WriteNumber("integer", v.Value); break;
-                        case EvidenceValue.Money v:
-                            w.WriteNumber("minorUnits", v.MinorUnits);
-                            w.WriteString("currency", v.Currency);
-                            break;
-                        case EvidenceValue.Symbol v: w.WriteString("symbol", v.Name); break;
-                        case EvidenceValue.Flag v: w.WriteBoolean("flag", v.Value); break;
-                        case EvidenceValue.Reference v: w.WriteString("reference", v.Id); break;
-                        default: w.WriteBoolean("unknown", true); break;
-                    }
-                    w.WriteEndObject();
-                }
-                w.WriteEndObject();
-                w.WriteEndObject();
-            }
-            w.WriteEndArray();
+            if (CandidateId is Guid candidate) w.WriteString("candidateId", candidate);
+            if (ScenarioId is not null) w.WriteString("scenarioId", ScenarioId);
+            WriteEvents(w);
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    // Independent of the scenario label, so the same events submitted under two labels are recognizable.
+    internal string EventsDigest()
+    {
+        using var stream = new MemoryStream();
+        using (var w = new Utf8JsonWriter(stream))
+        {
+            w.WriteStartObject();
+            WriteEvents(w);
+            w.WriteEndObject();
+        }
+        return Convert.ToHexStringLower(SHA256.HashData(stream.ToArray()));
+    }
+
+    private void WriteEvents(Utf8JsonWriter w)
+    {
+        w.WriteStartArray("events");
+        foreach (var e in Events)
+        {
+            w.WriteStartObject();
+            w.WriteString("eventId", e.EventId);
+            w.WriteString("workspaceId", e.WorkspaceId);
+            w.WriteNumber("sequence", e.Sequence);
+            w.WriteString("type", e.Type);
+            w.WriteString("subjectId", e.SubjectId);
+            if (e.ActorId is Guid actor) w.WriteString("actorId", actor);
+            if (e.OccurredAt is DateTimeOffset at) w.WriteString("occurredAt", at);
+            WriteFields(w, "fields", e.Fields);
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+    }
+
+    internal static void WriteFields(Utf8JsonWriter w, string property, IReadOnlyDictionary<string, EvidenceValue> fields)
+    {
+        w.WriteStartObject(property);
+        foreach (var name in fields.Keys.Order(StringComparer.Ordinal))
+        {
+            w.WriteStartObject(name);
+            switch (fields[name])
+            {
+                case EvidenceValue.Integer v: w.WriteNumber("integer", v.Value); break;
+                case EvidenceValue.Money v:
+                    w.WriteNumber("minorUnits", v.MinorUnits);
+                    w.WriteString("currency", v.Currency);
+                    break;
+                case EvidenceValue.Symbol v: w.WriteString("symbol", v.Name); break;
+                case EvidenceValue.Flag v: w.WriteBoolean("flag", v.Value); break;
+                case EvidenceValue.Reference v: w.WriteString("reference", v.Id); break;
+                default: w.WriteBoolean("unknown", true); break;
+            }
+            w.WriteEndObject();
+        }
+        w.WriteEndObject();
     }
 }

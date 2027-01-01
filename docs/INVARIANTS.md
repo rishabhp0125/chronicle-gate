@@ -53,6 +53,9 @@ tokens, unused fields are dropped, and times are kept only as offsets when the r
 needs them. **Compared quantities are kept**, because the violation depends on them;
 evidence producers must not place sensitive numbers in compared fields.
 
+A foreign-workspace event is reduced to the fact that it was present: its type, fields,
+actor and time are never copied.
+
 Reduction removes events that contributed to the violation one at a time. Events
 that could have excused it, such as captures or approvals, are never removed.
 `IsMinimal` is false when the work limit ended the reduction early. The trace is a
@@ -65,27 +68,41 @@ depth and path bound, checking hard rules at each step, and returns a shortest
 violating sequence. It is explicit enumeration, **not a proof or symbolic solver**:
 `NoViolationWithinBounds` says nothing about longer sequences, other actions or
 behavior missing from the model. `CompletedDepth` and `AllPathsTerminated` state the
-actual coverage. Reaching the path bound is inconclusive.
+actual coverage. Reaching the path, event, total work or retained-event bound returns
+Inconclusive with the reason in `Limit`. Cancellation throws and returns no result; it
+is checked before each action and during rule evaluation, but cannot interrupt a
+model's own code.
 
 ## Hard gate
 
 `HardConstraintGate` is admissible only if every hard rule passes in every required
 scenario, each was exercised at least once, and any exploration found nothing.
-Missing scenarios, evidence for another workspace, candidate or rule set, and every
-inconclusive or unsupported hard result block it. Advisory rules never block.
+The scenario and candidate are stated by the producer inside the evidence, so a caller
+cannot relabel a report. Unidentified scenarios, observed rather than simulated
+evidence, and the same events under two scenarios block it, as do missing scenarios, evidence for another workspace, candidate or rule set, and every
+inconclusive or unsupported hard result. Advisory rules never block.
 Exploration is optional, so a consumer that requires it must check `ExploredDepth`.
 Admissible is not approval: manual review and activation are unchanged.
 
-`CandidateVersionId` must identify everything that affects behavior. A policy version
-alone does not cover workflow controls outside the policy language; the demo derives
-its ID from both.
+`CandidateId` must identify everything that affects behavior. A policy version
+alone does not cover workflow controls outside the policy language, so use
+`CandidateIdentity.Derive` with the policy version and every such setting. This binding
+relies on a trusted producer: the engine cannot detect a false or omitted statement.
+The gate contract is provisional and not approved for optimizer use.
 
 ## Limits
 
 Defaults: 256 events (maximum 1,024), 64 rules, 200,000 evaluation steps per rule,
 1,000,000 counterexample steps, 16 recorded details per rule, exploration depth 5
-(maximum 12) and 20,000 paths. Work is counted in steps, not time, so repeated runs
+(maximum 12), 20,000 paths, 50,000,000 total exploration steps and 250,000 retained
+event references. Work is counted in steps, not time, so repeated runs
 stop at the same point. Cancellation throws and returns no partial report.
+
+## Policy decision evidence
+
+A policy decision does not record which fields it masked, and a raw value can equal the
+mask text. The adapter therefore reports `masked` as false or unknown, never true.
+Proving that masking was applied needs explicit metadata from the policy engine.
 
 ## Verification
 

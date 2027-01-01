@@ -51,6 +51,32 @@ public sealed class CounterexampleAndLimitTests
     }
 
     [Fact]
+    public void TenantWitnessCarriesNoForeignPayloadAndNoUnneededLocalValue()
+    {
+        var tenant = new TenantBoundaryRule("tenant", InvariantSeverity.Hard, [new("read", "owner"), new("read", "flagged"), new("read", "backup")]);
+        var foreign = new TraceBuilder().Add("read", Agent, inWorkspace: Foreign, seconds: 77,
+            fields: [("owner", Int(987654321)), ("flagged", new EvidenceValue.Flag(true)), ("backup", Usd(123456789))]).Build();
+        var result = Check.One(tenant, foreign);
+        var witness = Assert.Single(result.Counterexample!.Trace.Events);
+        Assert.Equal("foreign-event", witness.Type);
+        Assert.Empty(witness.Fields);
+        Assert.Null(witness.ActorId);
+        Assert.Null(witness.OccurredAt);
+        var json = JsonSerializer.Serialize(result) + result.Counterexample.Trace.ToCanonicalJson();
+        foreach (var payload in new[] { "987654321", "123456789", "USD", "flag\"", "owner", "2026", Agent.ToString(), Foreign.ToString() })
+            Assert.DoesNotContain(payload, json);
+        Assert.Equal(ViolationCode.ForeignWorkspaceEvent, result.Counterexample.Code);
+        Assert.True(result.Counterexample.Reproduces(tenant));
+
+        // A local event that references a foreign owner also drops a malformed numeric resource field.
+        var local = new TraceBuilder().Add("read", fields: [("owner", new EvidenceValue.Reference(Foreign)),
+            ("flagged", Int(987654321)), ("backup", new EvidenceValue.Reference(Workspace))]).Build();
+        var example = Check.One(tenant, local).Counterexample!;
+        Assert.DoesNotContain("987654321", example.Trace.ToCanonicalJson());
+        Assert.True(example.Reproduces(tenant));
+    }
+
+    [Fact]
     public void ExpiredApprovalWitnessKeepsElapsedTimeButNotTheDate()
     {
         var rule = Check.Approval(new() { MaxElapsedSeconds = 60 });

@@ -2,11 +2,10 @@ namespace ChronicleGate.Invariants;
 
 public enum GateBlockReason
 {
-    NoHardRules, MissingScenario, UnexpectedScenario, WrongWorkspace, WrongCandidate, WrongRuleSet,
+    NoHardRules, MissingScenario, UnexpectedScenario, UnidentifiedScenario, ReusedEvidence, NotSimulated,
+    WrongWorkspace, WrongCandidate, WrongRuleSet,
     Violated, Inconclusive, Unsupported, NotExercised, ExplorationViolation, ExplorationInconclusive
 }
-
-public sealed record GateScenario(string ScenarioId, VerificationReport Report);
 
 public sealed record GateBlock(GateBlockReason Reason, string? ScenarioId = null, string? RuleId = null);
 
@@ -15,11 +14,11 @@ public sealed record GateBlock(GateBlockReason Reason, string? ScenarioId = null
 /// activate anything; manual review and activation remain separate.</summary>
 public sealed class HardConstraintResult
 {
-    internal HardConstraintResult(Guid workspaceId, Guid candidateVersionId, InvariantRuleSet rules,
+    internal HardConstraintResult(Guid workspaceId, Guid candidateId, InvariantRuleSet rules,
         GateBlock[] blocks, string[] scenarios, int? exploredDepth)
     {
         WorkspaceId = workspaceId;
-        CandidateVersionId = candidateVersionId;
+        CandidateId = candidateId;
         RuleSetId = rules.RuleSetId;
         RuleSetDigest = rules.Digest;
         Blocks = Array.AsReadOnly(blocks);
@@ -29,7 +28,7 @@ public sealed class HardConstraintResult
 
     public int EngineVersion => InvariantVerifier.Version;
     public Guid WorkspaceId { get; }
-    public Guid CandidateVersionId { get; }
+    public Guid CandidateId { get; }
     public Guid RuleSetId { get; }
     public string RuleSetDigest { get; }
     public bool Admissible => Blocks.Count == 0;
@@ -40,25 +39,25 @@ public sealed class HardConstraintResult
 }
 
 /// <summary>Fail-closed: every hard rule must pass in every required scenario, and be exercised somewhere.
-/// Missing, mismatched, unknown and unsupported evidence all block. Advisory rules never do.</summary>
+/// Missing, mismatched, unknown and unsupported evidence all block. Advisory rules never do. Scenario and
+/// candidate identity come from each report's own evidence, never from a label supplied here.</summary>
 public static class HardConstraintGate
 {
     public const int MaxScenarios = 64;
 
-    public static HardConstraintResult Evaluate(Guid authorizedWorkspaceId, Guid candidateVersionId, InvariantRuleSet rules,
-        IReadOnlyCollection<string> requiredScenarioIds, IReadOnlyList<GateScenario> scenarios,
+    public static HardConstraintResult Evaluate(Guid authorizedWorkspaceId, Guid candidateId, InvariantRuleSet rules,
+        IReadOnlyCollection<string> requiredScenarioIds, IReadOnlyList<VerificationReport> reports,
         ExplorationResult? exploration = null)
     {
         ArgumentNullException.ThrowIfNull(rules);
         ArgumentNullException.ThrowIfNull(requiredScenarioIds);
-        ArgumentNullException.ThrowIfNull(scenarios);
-        if (authorizedWorkspaceId == Guid.Empty || candidateVersionId == Guid.Empty || rules.WorkspaceId != authorizedWorkspaceId)
+        ArgumentNullException.ThrowIfNull(reports);
+        if (authorizedWorkspaceId == Guid.Empty || candidateId == Guid.Empty || rules.WorkspaceId != authorizedWorkspaceId)
             throw new ArgumentException("An authorized workspace and candidate are required.");
         var required = requiredScenarioIds.Take(MaxScenarios + 1).ToHashSet(StringComparer.Ordinal);
         if (required.Count is < 1 or > MaxScenarios || required.Count != requiredScenarioIds.Count ||
-            required.Any(x => !InvariantNames.Valid(x)) || scenarios.Count > MaxScenarios ||
-            scenarios.Any(x => x?.Report is null || !InvariantNames.Valid(x.ScenarioId)) ||
-            scenarios.Select(x => x.ScenarioId).Distinct(StringComparer.Ordinal).Count() != scenarios.Count)
+            required.Any(x => !InvariantNames.Valid(x)) || reports.Count > MaxScenarios || reports.Any(x => x is null) ||
+            reports.Where(x => x.ScenarioId is not null).GroupBy(x => x.ScenarioId, StringComparer.Ordinal).Any(x => x.Count() > 1))
             throw new ArgumentException("Scenarios must be bounded, named and unique.");
 
         var blocks = new List<GateBlock>();
@@ -66,14 +65,26 @@ public static class HardConstraintGate
         var exercised = new HashSet<string>(StringComparer.Ordinal);
         if (hard.Length == 0) blocks.Add(new(GateBlockReason.NoHardRules));
         foreach (var id in required.Order(StringComparer.Ordinal))
-            if (scenarios.All(x => x.ScenarioId != id)) blocks.Add(new(GateBlockReason.MissingScenario, id));
+            if (reports.All(x => x.ScenarioId != id)) blocks.Add(new(GateBlockReason.MissingScenario, id));
 
-        foreach (var (id, report) in scenarios.OrderBy(x => x.ScenarioId, StringComparer.Ordinal))
+        // Two scenarios cannot share the same recorded events. Empty runs are exempt: they show only that
+        // every step was denied, and the exercise check below still applies.
+        var reused = reports.Where(x => x.EventCount > 0).GroupBy(x => x.EventsDigest, StringComparer.Ordinal)
+            .Where(x => x.Count() > 1).Select(x => x.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var report in reports.OrderBy(x => x.ScenarioId, StringComparer.Ordinal))
         {
+            var id = report.ScenarioId;
+            if (id is null)
+            {
+                blocks.Add(new(GateBlockReason.UnidentifiedScenario));
+                continue;
+            }
             if (!required.Contains(id)) blocks.Add(new(GateBlockReason.UnexpectedScenario, id));
             GateBlockReason? mismatch = report.WorkspaceId != authorizedWorkspaceId ? GateBlockReason.WrongWorkspace
-                : report.CandidateVersionId != candidateVersionId ? GateBlockReason.WrongCandidate
-                : report.RuleSetDigest != rules.Digest ? GateBlockReason.WrongRuleSet : null;
+                : report.CandidateId != candidateId ? GateBlockReason.WrongCandidate
+                : report.RuleSetDigest != rules.Digest ? GateBlockReason.WrongRuleSet
+                : report.Provenance != EvidenceProvenance.Simulated ? GateBlockReason.NotSimulated
+                : reused.Contains(report.EventsDigest) ? GateBlockReason.ReusedEvidence : null;
             if (mismatch is { } wrong)
             {
                 blocks.Add(new(wrong, id)); // Evidence about something else proves nothing here.
@@ -96,7 +107,7 @@ public static class HardConstraintGate
         if (exploration is not null)
         {
             if (exploration.WorkspaceId != authorizedWorkspaceId) blocks.Add(new(GateBlockReason.WrongWorkspace));
-            else if (exploration.CandidateVersionId != candidateVersionId) blocks.Add(new(GateBlockReason.WrongCandidate));
+            else if (exploration.CandidateId != candidateId) blocks.Add(new(GateBlockReason.WrongCandidate));
             else if (exploration.RuleSetDigest != rules.Digest) blocks.Add(new(GateBlockReason.WrongRuleSet));
             else
             {
@@ -110,7 +121,7 @@ public static class HardConstraintGate
         }
         foreach (var id in hard)
             if (!exercised.Contains(id)) blocks.Add(new(GateBlockReason.NotExercised, null, id));
-        return new(authorizedWorkspaceId, candidateVersionId, rules, blocks.ToArray(),
-            scenarios.Select(x => x.ScenarioId).Order(StringComparer.Ordinal).ToArray(), exploration?.CompletedDepth);
+        return new(authorizedWorkspaceId, candidateId, rules, blocks.ToArray(),
+            reports.Select(x => x.ScenarioId).OfType<string>().Order(StringComparer.Ordinal).ToArray(), exploration?.CompletedDepth);
     }
 }

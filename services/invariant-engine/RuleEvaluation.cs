@@ -2,12 +2,14 @@ namespace ChronicleGate.Invariants;
 
 internal sealed class WorkLimitException : Exception;
 
-internal sealed class WorkBudget(int limit)
+internal sealed class WorkBudget(long limit, WorkBudget? total = null)
 {
-    private int used;
+    private long used;
+    internal bool Exhausted => used > limit;
     internal void Spend(CancellationToken ct)
     {
         if ((used & 0xFF) == 0) ct.ThrowIfCancellationRequested();
+        total?.Spend(ct);
         if (++used > limit) throw new WorkLimitException();
     }
 }

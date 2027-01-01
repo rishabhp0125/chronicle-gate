@@ -38,8 +38,9 @@ internal sealed class TraceBuilder(Guid workspace)
             fields: [("amount", Usd(minor)), ("refund", Id(refund)), ("decision", Sym(decision))]);
 
     internal EvidenceTrace Build(EvidenceCompleteness completeness = EvidenceCompleteness.Complete,
-        EvidenceOrdering ordering = EvidenceOrdering.RecordedSequence, Guid? candidate = null) =>
-        new(workspace, Events, completeness, ordering, EvidenceProvenance.Simulated, candidate);
+        EvidenceOrdering ordering = EvidenceOrdering.RecordedSequence, Guid? candidate = null, string? scenario = null,
+        EvidenceProvenance provenance = EvidenceProvenance.Simulated) =>
+        new(workspace, Events, completeness, ordering, provenance, candidate, scenario);
 }
 
 internal static class Check

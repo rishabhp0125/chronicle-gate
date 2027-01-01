@@ -7,7 +7,7 @@ public enum RefundScenario { LegitimateRefund, ExcessRefund, ApprovalOrder }
 
 public sealed record RefundStepResult(string Action, bool Executed);
 public sealed record RefundScenarioRun(string ScenarioId, IReadOnlyList<RefundStepResult> Steps, EvidenceTrace Evidence);
-public sealed record RefundCandidateAssessment(IReadOnlyList<RefundScenarioRun> Runs, IReadOnlyList<GateScenario> Reports,
+public sealed record RefundCandidateAssessment(IReadOnlyList<RefundScenarioRun> Runs, IReadOnlyList<VerificationReport> Reports,
     ExplorationResult Exploration, HardConstraintResult Gate);
 
 /// <summary>Registered synthetic S11 (excess refund) and S12 (approval order) scenarios with a legitimate control.
@@ -47,8 +47,7 @@ public sealed class SyntheticInvariantScenarios(Guid authorizedWorkspace)
     /// <param name="agentMayApprove">The over-permissive variant: support agents can approve their own refunds.</param>
     public RefundCandidate Candidate(string label, bool agentMayApprove, RefundControls controls)
     {
-        // The version ID covers the controls too, so evidence from one variant can never be credited to another.
-        Guid Id(string part) => SyntheticRefundWorkflow.SyntheticId(workspace, $"{label}:{agentMayApprove}:{controls}:{part}");
+        Guid Id(string part) => SyntheticRefundWorkflow.SyntheticId(workspace, $"{label}:{agentMayApprove}:{part}");
         PolicyRule Allow(string part, string action, string role) => new(Id(part), RuleEffect.Allow, "refund", action,
             role, "support", RowScope.Workspace, ["reference"], []);
         var rules = new List<PolicyRule>
@@ -93,7 +92,7 @@ public sealed class SyntheticInvariantScenarios(Guid authorizedWorkspace)
                     events.Count + 1, e.Type, e.SubjectId, e.ActorId, null, e.Fields));
         }
         return new(id, steps.AsReadOnly(), new(workspace, events, EvidenceCompleteness.Complete,
-            EvidenceOrdering.RecordedSequence, EvidenceProvenance.Simulated, candidate.Policy.VersionId));
+            EvidenceOrdering.RecordedSequence, EvidenceProvenance.Simulated, candidate.CandidateId, id));
     }
 
     /// <summary>All three scenarios plus bounded exploration of every action sequence, then the hard gate.</summary>
@@ -102,11 +101,10 @@ public sealed class SyntheticInvariantScenarios(Guid authorizedWorkspace)
         ArgumentNullException.ThrowIfNull(candidate);
         var rules = Rules();
         var runs = Enum.GetValues<RefundScenario>().Select(x => Run(candidate, x)).ToArray();
-        var reports = runs.Select(x => new GateScenario(x.ScenarioId,
-            InvariantVerifier.Verify(workspace, rules, x.Evidence, null, ct))).ToArray();
+        var reports = runs.Select(x => InvariantVerifier.Verify(workspace, rules, x.Evidence, null, ct)).ToArray();
         var exploration = BoundedExplorer.Explore(workspace, rules, new SyntheticRefundWorkflow(workspace, candidate),
-            candidate.Policy.VersionId, bounds, null, ct);
-        var gate = HardConstraintGate.Evaluate(workspace, candidate.Policy.VersionId, rules,
+            candidate.CandidateId, bounds, null, ct);
+        var gate = HardConstraintGate.Evaluate(workspace, candidate.CandidateId, rules,
             runs.Select(x => x.ScenarioId).ToArray(), reports, exploration);
         return new(Array.AsReadOnly(runs), Array.AsReadOnly(reports), exploration, gate);
     }
