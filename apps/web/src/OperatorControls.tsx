@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { type PolicyDraft, formatDraft } from './policyDraft.ts';
 import { OperatorClient, OperatorGatewayError, operatorDraft, operatorOrigin,
-  type PolicyReview, type LineageNeighborhood, type LineageTraversal } from './operator.ts';
+  type PolicyReview, type LineageNeighborhood, type LineageTraversal, type OrderSandboxRequest, type OrderSandboxResult } from './operator.ts';
 import { LineageControls } from './LineageControls.tsx';
+import { ReplayControls } from './ReplayControls.tsx';
 
 type Saved = {key:string; versionId:string};
 const flag=import.meta.env.VITE_ENABLE_PRIVATE_OPERATOR==='true';
@@ -19,6 +20,7 @@ export function OperatorControls({draft,dirty}:{draft:PolicyDraft;dirty:boolean}
   const [confirmed,setConfirmed]=useState(false);
   const [lineage,setLineage]=useState<LineageNeighborhood|null>(null);
   const [nodeId,setNodeId]=useState('');
+  const [replay,setReplay]=useState<OrderSandboxResult|null>(null);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState('');
   const [failure,setFailure]=useState(false);
@@ -32,7 +34,7 @@ export function OperatorControls({draft,dirty}:{draft:PolicyDraft;dirty:boolean}
   if(!dirty){try{operatorDraft(draft);}catch(e){validation=e instanceof Error?e.message:'Invalid operator draft.';}}
   function clear(){
     client.current?.forget();client.current=null;
-    setExpires(null);setSaved(null);setReview(null);setConfirmed(false);setLineage(null);setNodeId('');
+    setExpires(null);setSaved(null);setReview(null);setConfirmed(false);setLineage(null);setNodeId('');setReplay(null);
   }
   useEffect(()=>{
     if(expires===null)return;
@@ -95,6 +97,13 @@ export function OperatorControls({draft,dirty}:{draft:PolicyDraft;dirty:boolean}
     if(signal.aborted||client.current!==active)return;
     setNodeId(neighborhood.root.nodeId);setLineage(neighborhood);setMessage('Lineage loaded.');
   });
+  const runReplay=(orderId:string,request:OrderSandboxRequest)=>void run(async signal=>{
+    const active=client.current;if(!active)return;
+    setReplay(null);
+    const result=await active.orderSandbox(orderId,request,signal);
+    if(signal.aborted||client.current!==active)return;
+    setReplay(result);setMessage('Isolated synthetic simulation completed. No live effects.');
+  });
   const logout=()=>void run(async signal=>{
     const active=client.current;if(!active)return;
     try{await active.revoke(signal);setMessage('Server confirmed session revocation.');}
@@ -130,6 +139,7 @@ export function OperatorControls({draft,dirty}:{draft:PolicyDraft;dirty:boolean}
       </div>}
       <LineageControls busy={busy} graph={lineage} nodeId={nodeId} onNodeId={setNodeId}
         onOpen={inspectLineage} onCustomer={traversal=>inspectLineage(undefined,traversal)}/>
+      <ReplayControls busy={busy} result={replay} onRun={runReplay} onClear={()=>setReplay(null)}/>
     </>}
     {message&&<p className={failure?'policy-validation':'policy-help'} role={failure?'alert':'status'}>{message}</p>}
   </section>;

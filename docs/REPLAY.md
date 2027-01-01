@@ -24,8 +24,8 @@ product stock or other orders' historical state.
 Recorded correlation/causation references are exposed as evidence, not proof of
 causal truth. The stored receipts/outbox are not a tamper-proof source; these
 consistency checks cannot detect coordinated alteration of all matching records.
-The reducer has no public routes. Authorization of workspace, session, action
-and data access must be enforced by a server before calling it. Apply existing
+The reducer has no anonymous/public routes. Authorization of workspace, session, action
+and data access is enforced by the private gateway endpoint described below. Apply existing
 tenant, outbox and commerce migrations explicitly before using this observer.
 
 Verification: `dotnet test tests/integration/ChronicleGate.Replay.Tests/ChronicleGate.Replay.Tests.csproj -c Release`.
@@ -100,8 +100,42 @@ ordinal; it does not infer causal truth, policy/identity/security diffs,
 cross-order state, network behavior or measured performance. Counterfactual
 mode remains available via explicit fake payment substitutions and persistent
 branches (above). General registered reducers, policy-version re-execution,
-persistent snapshots, expanded comparisons, authorized API/UI and integrated
-fault execution remain pending. The existing replay CI runs additional pure
+persistent snapshots, expanded comparisons, and policy-version replay remain pending. The existing replay CI runs additional pure
 range/determinism/stock tests and real PostgreSQL same-ID isolation tests that
 verify actual inventory, audit-adjacent outbox rows and payment receipts are
 unchanged.
+
+## Private operator order comparison (CG-11/12/13 slice)
+
+An explicitly configured fictional workspace can opt in with
+`ChronicleGate__Demo__EnableOrderReplay=true` and the existing private human
+session configuration (see [operator console](WEB_DEVELOPMENT.md)). Apply the
+existing tenant, commerce and outbox migrations in a disposable local
+environment first. Assign the exact persisted role permission
+`demo:order:replay` to the authorized fictional operator; neither customer read,
+policy management, lineage read, a machine credential nor a legacy JWT grants
+this capability. The hosted anonymous-only profile does not enable these routes.
+Do not use real records or expose private bootstrap credentials.
+
+The HTTPS gateway accepts only the following bounded GET requests; a live
+session bearer is required. Use a known committed synthetic order UUID.
+
+- `/api/workspaces/{workspaceId}/demo/orders/{orderId}/replay?stock=3`
+  replays the complete observed window with explicitly hypothetical inventory.
+- Append `&anchor=1&through=2` for a nonempty contiguous window after a
+  pending observed anchor.
+- `/api/workspaces/{workspaceId}/demo/orders/{orderId}/fault?stock=3&attempt=1&kind=DuplicateEvent`
+  models one supported injection (also PaymentOutage or PaymentRecovery).
+
+The gateway verifies the current identity, exact permission and live session
+with shared locks inside the repeatable-read transaction that reads the order
+and receipt evidence. No domain mutations, branch persistence, event publication,
+real external calls or raw payloads are returned. The closed response contains
+the order ID, mode, assumed stock and up to three step comparisons (observed
+event ID/state/consumption, simulated state/consumption/stock, skipped and
+duplicate indicators). Missing and foreign orders return the same 404; disabled
+or inconsistent dependencies fail closed. The existing gateway rate limiter,
+five-second request deadline and bounded query/window apply. The private console
+renders observed versus simulated outcomes; it does not list orders or imply
+that hypothetical stock is historic stock. See [fault scope](FAULT_SIMULATION.md).
+This is not the full replay/branch/fault acceptance or a public deployment.
