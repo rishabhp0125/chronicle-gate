@@ -155,6 +155,16 @@ public sealed class SymbolicWorkflow
         return Array.AsReadOnly(copy);
     }
 
+    // The stated count is checked first, but it is the caller's claim, so the read is bounded as well.
+    private static ReadOnlyDictionary<string, SymbolicField> Copy(IReadOnlyDictionary<string, SymbolicField>? fields)
+    {
+        if (fields is null) throw Invalid("Event fields are required.");
+        if (fields.Count > EvidenceEvent.MaxFields) throw Invalid("An event has too many fields.");
+        var copy = fields.Take(EvidenceEvent.MaxFields + 1).ToArray();
+        if (copy.Length > EvidenceEvent.MaxFields) throw Invalid("An event has too many fields.");
+        return copy.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal).AsReadOnly();
+    }
+
     private static LinearExpression Freeze(LinearExpression? e)
     {
         ArgumentNullException.ThrowIfNull(e);
@@ -169,7 +179,7 @@ public sealed class SymbolicWorkflow
         Effects = Array.AsReadOnly(Copy(a.Effects, MaxItems).Select(x => x with { Increase = Freeze(x.Increase) }).ToArray()),
         Event = a.Event is null ? null : a.Event with
         {
-            Fields = (a.Event.Fields ?? throw Invalid("Event fields are required.")).ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal).AsReadOnly()
+            Fields = Copy(a.Event.Fields)
         }
     };
 

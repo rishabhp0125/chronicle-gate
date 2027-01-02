@@ -108,12 +108,24 @@ every hard rule supported, exercised and clean, and the required depth reached (
 longer run existing). A rule set with an unsupported hard rule is therefore always
 blocked here. Like the gate, it is provisional and nothing consumes it yet.
 
-Limits: depth 5 (maximum 12), 10,000,000 Z3 work units per query, and 10 seconds per
-search (maximum 60). The work limit repeats exactly for the pinned version; the time
-limit can vary by machine. Cancellation interrupts a running query, throws and returns no
-result. Z3's native memory has no separate cap while a search runs. Each search ends with
-a full garbage collection, because Z3 releases that memory only then; a host running many
-searches should account for the pause.
+Limits: depth 5 (maximum 12), 10,000,000 Z3 work units per query, and a 10-second query
+deadline per search (maximum 60). The work limit repeats exactly for the pinned version;
+the deadline can vary by machine. Cancellation interrupts a running query, throws and
+returns no result.
+
+**The query deadline is not a hard limit on the whole call.** It is checked before each
+Z3 query and passed to Z3 as that query's timeout. It does not stop encoding the workflow,
+confirming a witness with the verifier, or the final garbage collection and finalizers, so
+a call can run longer. Z3's native memory has no cap of its own. Each search ends with a
+full, process-wide garbage collection, because Z3 releases that memory only then.
+
+The solver is an isolated experimental library. Any hosted, API or activation use first
+needs all of the following, and none exists yet:
+
+- a separate worker process with enforced memory and total time limits, which can be killed;
+- minimized, redacted result types. `SymbolicWitness` holds the declared action names and
+  parameter values, and its full `VerificationReport`, so it must not be returned as is;
+- workflows derived by an authorized, reviewed process, not supplied by a caller.
 
 ### Dependencies
 

@@ -7,7 +7,7 @@ public enum SymbolicReason
     None,
     /// <summary>The solver's deterministic work limit for one query.</summary>
     ResourceLimit,
-    /// <summary>The wall-clock limit for the whole search. Unlike the work limit it can vary between machines.</summary>
+    /// <summary>The shared time budget for solver queries. Unlike the work limit it can vary between machines.</summary>
     TimeLimit,
     SolverIncomplete, SolverError,
     /// <summary>The real verifier did not confirm the solver's witness, so it is not reported as a violation.</summary>
@@ -25,6 +25,8 @@ public sealed record SymbolicBounds
     public int MaxDepth { get; init => field = In(value, 1, 12); } = 5;
     /// <summary>Z3 resource units per query. Deterministic for the pinned solver version.</summary>
     public int MaxResourcePerQuery { get; init => field = In(value, 1, 1_000_000_000); } = 10_000_000;
+    /// <summary>Time budget shared by all solver queries of one search, counted from its start. Not a hard limit on
+    /// the call: encoding, witness verification and the final garbage collection are not interrupted by it.</summary>
     public int MaxMilliseconds { get; init => field = In(value, 1, 60_000); } = 10_000;
 
     private static int In(int value, int min, int max) => value >= min && value <= max ? value

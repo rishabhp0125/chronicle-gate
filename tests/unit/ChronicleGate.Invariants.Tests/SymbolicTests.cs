@@ -304,6 +304,49 @@ public sealed class SymbolicTests
         Assert.Throws<ArgumentException>(() => SymbolicSearch.Search(Workspace, Check.Set(Check.RefundCap()), workflow, Guid.Empty));
     }
 
+    /// <summary>Counts how many entries are read, and can state a count that is not true.</summary>
+    private sealed class CountingFields(int actual, int stated) : IReadOnlyDictionary<string, SymbolicField>
+    {
+        private static readonly SymbolicField Value = new SymbolicField.Constant(new EvidenceValue.Integer(1));
+        internal int Read { get; private set; }
+        public int Count => stated;
+        public IEnumerable<string> Keys => this.Select(x => x.Key);
+        public IEnumerable<SymbolicField> Values => this.Select(x => x.Value);
+        public SymbolicField this[string key] => Value;
+        public bool ContainsKey(string key) => true;
+        public bool TryGetValue(string key, out SymbolicField value) { value = Value; return true; }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        public IEnumerator<KeyValuePair<string, SymbolicField>> GetEnumerator()
+        {
+            for (var i = 0; i < actual; i++)
+            {
+                Read++;
+                yield return new($"f-{i}", Value);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(100_000, 100_000, 0)] // An honest oversized count is refused before anything is read.
+    [InlineData(33, 33, 0)]
+    [InlineData(100_000, 1, 33)] // An understated count cannot make the snapshot read past the limit plus one.
+    [InlineData(33, 32, 33)]
+    public void OversizedEventFieldsAreRejectedBeforeTheyAreCopied(int actual, int stated, int mostRead)
+    {
+        var fields = new CountingFields(actual, stated);
+        Assert.Throws<ArgumentException>(() => new SymbolicWorkflow("s", [], [new("go") { Event = new("refunded", Order, null, fields) }]));
+        Assert.InRange(fields.Read, 0, mostRead);
+    }
+
+    [Fact]
+    public void TheLargestAllowedEventIsAcceptedAndReadOnce()
+    {
+        var fields = new CountingFields(EvidenceEvent.MaxFields, EvidenceEvent.MaxFields);
+        var workflow = new SymbolicWorkflow("s", [], [new("go") { Event = new("refunded", Order, null, fields) }]);
+        Assert.Equal(EvidenceEvent.MaxFields, workflow.Actions.Single().Event!.Fields.Count);
+        Assert.Equal(EvidenceEvent.MaxFields, fields.Read);
+    }
+
     [Fact]
     public void WitnessesAreRepeatableAcrossThreadsAndTheirCounterexamplesAreSanitized()
     {
