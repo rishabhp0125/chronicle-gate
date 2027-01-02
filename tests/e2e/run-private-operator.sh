@@ -33,6 +33,7 @@ export ChronicleGate__Demo__EnableAnonymousSessions=false
 export ChronicleGate__Demo__EnableSyntheticCustomer=true
 export ChronicleGate__Demo__EnableHumanSessions=true
 export ChronicleGate__Demo__EnableOrderReplay=true
+export ChronicleGate__Demo__EnablePolicyManagement=true
 export ChronicleGate__Demo__WorkspaceId=11111111-1111-4111-8111-111111111111
 export ChronicleGate__Demo__SessionActorId=22222222-2222-4222-8222-222222222222
 export ChronicleGate__Demo__CustomerOwnerId="$ChronicleGate__Demo__SessionActorId"
@@ -72,10 +73,38 @@ SELECT row_to_json(t)::text FROM chronicle_gate.demo_payment_attempts t ORDER BY
 SELECT row_to_json(t)::text FROM chronicle_gate.outbox t ORDER BY workspace_id,event_id;
 SQL
 }
+# Verify full foreign policy contents, not only row counts.
+foreign_policy_digest() {
+  docker exec -i "$container" psql -X -U cg_browser_test -d cg_browser_test -Atq -v ON_ERROR_STOP=1 <<'SQL' | sha256sum
+SELECT row_to_json(t)::text FROM chronicle_gate.policies t WHERE workspace_id='55555555-5555-4555-8555-555555555555' ORDER BY policy_id;
+SELECT row_to_json(t)::text FROM chronicle_gate.policy_versions t WHERE workspace_id='55555555-5555-4555-8555-555555555555' ORDER BY policy_id,version_id;
+SELECT row_to_json(t)::text FROM chronicle_gate.policy_reviews t WHERE workspace_id='55555555-5555-4555-8555-555555555555' ORDER BY policy_id,review_id;
+SELECT row_to_json(t)::text FROM chronicle_gate.policy_activations t WHERE workspace_id='55555555-5555-4555-8555-555555555555' ORDER BY policy_id,generation;
+SQL
+}
+local_policy_state() {
+  docker exec -i "$container" psql -X -U cg_browser_test -d cg_browser_test -Atq -v ON_ERROR_STOP=1 <<'SQL'
+SELECT p.generation::text || ':' ||
+       (p.active_version_id='dddddddd-dddd-4ddd-8ddd-ddddddddddd1')::text || ':' ||
+       (SELECT count(*) FROM chronicle_gate.policy_activations a WHERE a.workspace_id=p.workspace_id AND a.policy_id=p.policy_id)::text || ':' ||
+       (SELECT count(*) FROM chronicle_gate.policy_versions v WHERE v.workspace_id=p.workspace_id AND v.policy_id=p.policy_id)::text || ':' ||
+       (SELECT count(*) FROM chronicle_gate.policy_reviews r WHERE r.workspace_id=p.workspace_id AND r.policy_id=p.policy_id)::text || ':' ||
+       (SELECT count(*) FROM chronicle_gate.policy_activations a JOIN chronicle_gate.policy_reviews r
+         ON r.workspace_id=a.workspace_id AND r.policy_id=a.policy_id AND r.review_id=a.review_id
+         WHERE a.workspace_id=p.workspace_id AND a.policy_id=p.policy_id AND a.generation=p.generation
+           AND r.version_id=p.active_version_id AND r.reviewed_generation=p.generation-1)::text
+FROM chronicle_gate.policies p
+WHERE p.workspace_id='11111111-1111-4111-8111-111111111111' AND p.policy_id='77777777-7777-4777-8777-777777777777';
+SQL
+}
 before="$(domain_digest)"
+foreign_before="$(foreign_policy_digest)"
+[[ "$(local_policy_state)" == "1:true:1:1:1:1" ]] || { echo "Private policy baseline was not seeded."; exit 1; }
 node tests/e2e/private-operator.mjs
 unset CG_E2E_BOOTSTRAP
 after="$(domain_digest)"
 [[ "$before" == "$after" ]] || { echo "Private replay altered committed domain rows."; exit 1; }
 echo "Private browser simulation preserved all disposable commerce and outbox rows."
-
+[[ "$(foreign_policy_digest)" == "$foreign_before" ]] || { echo "Private policy journey altered foreign policy rows."; exit 1; }
+[[ "$(local_policy_state)" == "2:false:2:3:3:1" ]] || { echo "Private policy journey did not commit exactly one reviewed activation."; exit 1; }
+echo "Private policy browser journey preserved foreign policy rows and committed exactly one local reviewed activation."

@@ -10,5 +10,6 @@
     <ProjectReference Include="../../../services/demo-sessions/ChronicleGate.DemoSessions.csproj" />
     <ProjectReference Include="../../../demo/commerce/ChronicleGate.Demo.Commerce.csproj" />
     <ProjectReference Include="../../../packages/outbox/ChronicleGate.Outbox.csproj" />
+    <ProjectReference Include="../../../services/policy-store/ChronicleGate.PolicyStore.csproj" />
   </ItemGroup>
 </Project>
