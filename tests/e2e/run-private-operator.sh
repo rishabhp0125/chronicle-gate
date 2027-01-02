@@ -31,6 +31,8 @@ export ChronicleGate__Profile=consolidated
 export ChronicleGate__Hosted__Enabled=false
 export ChronicleGate__Demo__EnableAnonymousSessions=false
 export ChronicleGate__Demo__EnableSyntheticCustomer=true
+export ChronicleGate__Demo__EnableCustomerLineage=true
+export ChronicleGate__Demo__EnableLineageRead=true
 export ChronicleGate__Demo__EnableHumanSessions=true
 export ChronicleGate__Demo__EnableOrderReplay=true
 export ChronicleGate__Demo__EnablePolicyManagement=true
@@ -97,8 +99,48 @@ FROM chronicle_gate.policies p
 WHERE p.workspace_id='11111111-1111-4111-8111-111111111111' AND p.policy_id='77777777-7777-4777-8777-777777777777';
 SQL
 }
+# The fixture includes a single foreign-only node. Hash the exact foreign metadata
+# and audit rows; never print identifiers or values from the database.
+foreign_lineage_digest() {
+  docker exec -i "$container" psql -X -U cg_browser_test -d cg_browser_test -Atq -v ON_ERROR_STOP=1 <<'SQL' | sha256sum
+SELECT row_to_json(t)::text FROM chronicle_gate.lineage_nodes t WHERE workspace_id='55555555-5555-4555-8555-555555555555' ORDER BY node_id;
+SELECT row_to_json(t)::text FROM chronicle_gate.lineage_edges t WHERE workspace_id='55555555-5555-4555-8555-555555555555' ORDER BY edge_id;
+SELECT row_to_json(t)::text FROM chronicle_gate.audit_records t WHERE workspace_id='55555555-5555-4555-8555-555555555555' ORDER BY sequence;
+SELECT row_to_json(t)::text FROM chronicle_gate.audit_heads t WHERE workspace_id='55555555-5555-4555-8555-555555555555';
+SQL
+}
+local_lineage_state() {
+  docker exec -i "$container" psql -X -U cg_browser_test -d cg_browser_test -Atq -v ON_ERROR_STOP=1 <<'SQL'
+WITH nodes AS (
+  SELECT * FROM chronicle_gate.lineage_nodes WHERE workspace_id='11111111-1111-4111-8111-111111111111'
+), edges AS (
+  SELECT * FROM chronicle_gate.lineage_edges WHERE workspace_id='11111111-1111-4111-8111-111111111111'
+), audited AS (
+  SELECT * FROM chronicle_gate.audit_records
+  WHERE workspace_id='11111111-1111-4111-8111-111111111111' AND kind=1
+    AND resource_id='88888888-8888-4888-8888-888888888888'
+)
+SELECT concat_ws(':',
+  (SELECT count(*) FROM nodes),
+  (SELECT count(*) FROM edges),
+  (SELECT count(*) FROM audited WHERE outcome=2 AND policy_version_id='dddddddd-dddd-4ddd-8ddd-ddddddddddd1'),
+  (SELECT count(*) FROM audited a JOIN chronicle_gate.policies p
+    ON p.workspace_id=a.workspace_id AND p.active_version_id=a.policy_version_id
+    WHERE a.outcome=1 AND a.trace_id IS NOT NULL AND a.span_id IS NOT NULL),
+  (SELECT count(*) FROM edges e JOIN audited a ON a.event_id=e.evidence_event_id
+    JOIN nodes s ON s.node_id=e.source_id JOIN nodes t ON t.node_id=e.target_id
+    WHERE e.confidence=1 AND a.outcome=1 AND e.relation=2 AND s.kind=4 AND t.kind=5),
+  (SELECT count(*) FROM edges e JOIN audited a ON a.event_id=e.evidence_event_id
+    JOIN nodes s ON s.node_id=e.source_id JOIN nodes t ON t.node_id=e.target_id
+    WHERE e.confidence=1 AND a.outcome=1 AND e.relation=5 AND s.kind=5 AND t.kind=7),
+  (SELECT count(DISTINCT evidence_event_id) FROM edges),
+  (SELECT count(*) FROM audited));
+SQL
+}
 before="$(domain_digest)"
 foreign_before="$(foreign_policy_digest)"
+foreign_lineage_before="$(foreign_lineage_digest)"
+[[ "$(local_lineage_state)" == "0:0:0:0:0:0:0:0" ]] || { echo "Private lineage fixture was not empty."; exit 1; }
 [[ "$(local_policy_state)" == "1:true:1:1:1:1" ]] || { echo "Private policy baseline was not seeded."; exit 1; }
 node tests/e2e/private-operator.mjs
 unset CG_E2E_BOOTSTRAP
@@ -108,3 +150,6 @@ echo "Private browser simulation preserved all disposable commerce and outbox ro
 [[ "$(foreign_policy_digest)" == "$foreign_before" ]] || { echo "Private policy journey altered foreign policy rows."; exit 1; }
 [[ "$(local_policy_state)" == "2:false:2:3:3:1" ]] || { echo "Private policy journey did not commit exactly one reviewed activation."; exit 1; }
 echo "Private policy browser journey preserved foreign policy rows and committed exactly one local reviewed activation."
+[[ "$(foreign_lineage_digest)" == "$foreign_lineage_before" ]] || { echo "Private lineage journey altered foreign metadata."; exit 1; }
+[[ "$(local_lineage_state)" == "5:4:1:1:2:2:1:2" ]] || { echo "Projection lineage did not match the two audited customer decisions and observed edges."; exit 1; }
+echo "Private browser lineage journey preserved foreign metadata and committed exact observed projection evidence."
