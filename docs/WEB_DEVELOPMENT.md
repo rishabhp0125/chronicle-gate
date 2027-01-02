@@ -140,3 +140,19 @@ run `VITE_ENABLE_PRIVATE_OPERATOR=true VITE_ENABLE_ANONYMOUS_DEMO=false npm run 
 in `apps/web`, then run `bash tests/e2e/run-private-operator.sh` from the repo
 root. It requires the same loopback test ports as the anonymous runner;
 run the journeys sequentially. All fixtures and credentials are disposable.
+
+### Projection lineage in the private browser fixture (CG-08/10)
+
+The same disposable journey applies the real audit and lineage migrations, seeds
+one foreign-only opaque node and grants the local operator separate customer and
+lineage read permissions. A baseline default-deny customer request returns no
+lineage root; after the explicitly reviewed policy activation, the actual
+customer read opens its observed projection graph. The browser exercises
+one-hop and bounded directional traversal, opaque evidence references, endpoint
+navigation, absent/foreign node denial, revocation and local state clearing.
+The runner compares foreign metadata and audit rows and verifies the committed
+local graph has exactly two field-to-transformation reads and two
+transformation-to-output derivations, all tied to the one allowed access audit
+event; the denied decision creates no edges. Only the isolated synthetic fixture
+is exercised. No public deployment, general causal inference, or complete
+lineage acceptance is implied.

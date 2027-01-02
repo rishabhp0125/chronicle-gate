@@ -1,4 +1,5 @@
 import { chromium } from 'playwright';
+import { createHash } from 'node:crypto';
 
 // Fixed test-only loopback gateway, backed by disposable PostgreSQL fixture.
 const origin = 'https://127.0.0.1:5443';
@@ -124,6 +125,7 @@ async function assertNoPersistedCredential(page, tokens = []) {
 async function expectSignedOut(page) {
   await operator(page).getByRole('button', { name: 'Start session', exact: true }).waitFor();
   check(await replay(page).count() === 0, 'Private replay controls visible without operator session.');
+  check(await lineageSection(page).count() === 0, 'Private lineage controls visible without operator session.');
   for (const name of ['Save new draft', 'Simulate saved version', 'Activate reviewed version'])
     check(await operator(page).getByRole('button', { name, exact: true }).count() === 0, 'Policy action visible without operator session.');
   check(await operator(page).getByRole('table').count() === 0, 'Private evidence visible without operator session.');
@@ -192,7 +194,10 @@ async function model(page, token, fixture, evidenceIds) {
   }
   const response = await clickResponse(page, section.getByRole('button', { name: 'Run isolated simulation', exact: true }),
     'GET', orderPath(order, fixture.tail), 200, 'Bearer ' + token);
-  const result = await response.json();
+  // Replay is a read-only simulation. Independently verify the same real
+  // request and compare exact DTO and fixture values against browser rendering,
+  // without depending on Chromium's retention of the intercepted body.
+  const result = await readOnlyMetadata(page, response, orderPath(order, fixture.tail));
   check(Object.keys(result).sort().join(',') === 'assumedStock,mode,orderId,steps' &&
     result.orderId === order && result.mode === fixture.mode && result.assumedStock === fixture.stock &&
     Array.isArray(result.steps) && result.steps.length === fixture.steps.length,
@@ -414,6 +419,195 @@ async function policyJourney(page, token) {
     await assertNoPersistedCredential(page, [token]);
   } finally { page.off('request', captureRequest); }
 }
+// The only customer URLs are the fixed disposable synthetic route and its bounded
+// lineage metadata route. The client cancels the customer body by design.
+const foreignLineageNode = '99999999-9999-4999-8999-999999999999';
+// Verify the fixed fixture's opaque identities independently using the documented
+// synthetic projection namespace. .NET Guid uses little endian for the first
+// three fields. No raw values are derived or serialized.
+function projectionId(label, seed) {
+  const bytes = createHash('sha256').update('cg-customer-lineage-v1:' + workspace + ':' + seed + ':' + label, 'utf8').digest();
+  const hex = bytes.subarray(0,16);
+  const parts = [
+    Buffer.from(hex.subarray(0,4)).reverse(), Buffer.from(hex.subarray(4,6)).reverse(),
+    Buffer.from(hex.subarray(6,8)).reverse(), hex.subarray(8,10), hex.subarray(10,16),
+  ];
+  return parts.map(part => part.toString('hex')).join('-');
+}
+function lineageSection(page) {
+  return operator(page).getByRole('region', { name: 'Lineage', exact: true });
+}
+function lineagePath(id, direction, depth) {
+  return prefix + 'lineage/' + id + (direction ? '?direction=' + direction + '&depth=' + depth : '');
+}
+async function assertNoCustomerValues(page) {
+  await assertNoPersistedCredential(page, ['Synthetic Customer', 'synthetic@example.invalid', 'SYNTHETIC-ONLY']);
+}
+async function denyBaselineCustomer(page, token) {
+  // The browser client intentionally signs out on any 403. Check the baseline
+  // independently without causing a second login or creating a duplicate audit.
+  const response = await page.context().request.get(origin + prefix + 'customer', {
+    maxRedirects: 0, headers: { Authorization: 'Bearer ' + token },
+  });
+  try {
+    check(response.status() === 403, 'Default-deny customer policy did not deny the projection.');
+    check(/\bno-store\b/i.test(response.headers()['cache-control'] ?? ''), 'Denied customer response was cacheable.');
+    check(!response.headers()['cg-lineage-root-id'] && await response.text() === '',
+      'Denied customer projection exposed a root or response body.');
+  } finally { await response.dispose(); }
+  check(await lineageSection(page).getByRole('table').count() === 0, 'Denied baseline showed lineage evidence.');
+}
+async function checkLineageResponse(response, expectedPath, token) {
+  check(response.url() === origin + expectedPath && response.request().method() === 'GET' &&
+    response.status() === 200 && !response.fromServiceWorker(), 'Unexpected real lineage response.');
+  check(/\bno-store\b/i.test(await response.headerValue('cache-control') ?? ''), 'Lineage response was cacheable.');
+  const request = response.request();
+  check(await request.headerValue('authorization') === 'Bearer ' + token && !await request.headerValue('cookie') &&
+    !await request.headerValue('referer') && request.postData() === null, 'Unexpected lineage request scope or body.');
+}
+async function readOnlyMetadata(page, response, path) {
+  // A real browser response and independent real GET are required. The
+  // read-only DTO is compared with browser rendering; mutable requests still
+  // use their actual response body. No request interception changes or mocks.
+  const authorization = await response.request().headerValue('authorization');
+  check(response.url() === origin + path && response.status() === 200 &&
+    /^application\/json(?:;|$)/i.test(await response.headerValue('content-type') ?? '') &&
+    typeof authorization === 'string' && authorization.startsWith('Bearer '),
+    'Unexpected browser read-only metadata response.');
+  const probe = await page.context().request.get(origin + path, {
+    maxRedirects: 0, headers: { Authorization: authorization },
+  });
+  try {
+    check(probe.status() === 200 &&
+      /\bno-store\b/i.test(probe.headers()['cache-control'] ?? '') &&
+      /^application\/json(?:;|$)/i.test(probe.headers()['content-type'] ?? ''),
+      'Independent read-only metadata request did not return uncached JSON.');
+    try { return await probe.json(); }
+    catch { throw new JourneyError('Independent read-only metadata response was not readable JSON.'); }
+  } finally { await probe.dispose(); }
+}
+async function readLineage(page, response, root, kind, expectedCount, direction, depth) {
+  const graph = await readOnlyMetadata(page, response, lineagePath(root, direction, depth));
+  check(Object.keys(graph).sort().join(',') === (direction ? 'depth,direction,neighbors,root,truncated' : 'neighbors,root,truncated') &&
+    Object.keys(graph.root).sort().join(',') === 'kind,nodeId' && graph.root.nodeId === root && graph.root.kind === kind &&
+    graph.truncated === false && Array.isArray(graph.neighbors) && graph.neighbors.length === expectedCount &&
+    (!direction || graph.direction === direction && graph.depth === depth), 'Unexpected bounded lineage envelope.');
+  check(new Set(graph.neighbors.map(e => e.edgeId)).size === expectedCount, 'Duplicate lineage edges.');
+  for (const e of graph.neighbors) {
+    check(Object.keys(e).sort().join(',') === 'confidence,edgeId,evidenceEventId,relation,sourceId,sourceKind,targetId,targetKind' &&
+      [e.edgeId,e.sourceId,e.targetId,e.evidenceEventId].every(id => typeof id === 'string' && idPattern.test(id)) &&
+      e.sourceId !== e.targetId && e.confidence === 'Observed', 'Lineage edge lacked expected observed metadata.');
+  }
+  const section = lineageSection(page);
+  await expectNotice(page, 'status', 'Lineage loaded.');
+  check(await section.getByLabel('Lineage node UUID', { exact: true }).inputValue() === root, 'Lineage root input did not match gateway.');
+  await section.getByText(kind + ' ' + root, { exact: true }).first().waitFor();
+  if (direction) {
+    const summary = (direction === 'upstream' ? 'Upstream' : 'Downstream') + ' exploration · up to ' + depth +
+      (depth === 1 ? ' hop' : ' hops') + ' · ' + expectedCount + ' edges shown (limit 128)';
+    await section.getByText(summary, { exact: true }).waitFor();
+  }
+  if (expectedCount === 0) {
+    await section.getByText(direction ? 'No edges within this direction and depth.' : 'No adjacent edges.', { exact: true }).waitFor();
+    check(await section.getByRole('table').count() === 0, 'Empty graph displayed stale edges.');
+  } else {
+    const table = section.getByRole('table', { name: direction ? 'Directional lineage edges' : 'Adjacent lineage edges', exact: true });
+    await table.waitFor();
+    const rows = table.locator('tbody tr');
+    check(await rows.count() === expectedCount, 'Rendered lineage edge count did not match gateway.');
+    for (const [index, edge] of graph.neighbors.entries()) {
+      const outgoing = edge.sourceId === root;
+      const adjacent = outgoing ? edge.targetKind + ' ' + edge.targetId : edge.sourceKind + ' ' + edge.sourceId;
+      const expected = direction
+        ? [edge.sourceKind + ' ' + edge.sourceId, edge.relation, edge.targetKind + ' ' + edge.targetId, edge.confidence, edge.evidenceEventId]
+        : [outgoing ? 'Outgoing' : 'Incoming', edge.relation, adjacent, edge.confidence, edge.evidenceEventId];
+      const actual = (await rows.nth(index).getByRole('cell').allTextContents()).map(value => value.trim().replace(/\s+/g,' '));
+      check(actual.join('|') === expected.join('|'), 'Rendered lineage evidence differed from gateway metadata.');
+    }
+  }
+  return graph;
+}
+async function lineageJourney(page, token) {
+  const section = lineageSection(page);
+  const node = section.getByLabel('Lineage node UUID', { exact: true });
+  const openNode = section.getByRole('button', { name: 'Open node', exact: true });
+  stage = 'read allowed customer and open observed lineage';
+  // Register both response waits before clicking—the second URL depends on a
+  // root allocated with the observed audit. Never read the canceled customer body.
+  const [customer, initial] = await Promise.all([
+    page.waitForResponse(r => r.url() === origin + prefix + 'customer' && r.request().method() === 'GET'),
+    page.waitForResponse(r => r.url().startsWith(origin + prefix + 'lineage/') && r.request().method() === 'GET'),
+    section.getByRole('button', { name: 'Read customer and open lineage', exact: true }).click(),
+  ]);
+  await checkLineageResponse(customer, prefix + 'customer', token);
+  const root = await customer.headerValue('cg-lineage-root-id');
+  check(typeof root === 'string' && idPattern.test(root), 'Allowed customer did not expose an opaque lineage root.');
+  await checkLineageResponse(initial, lineagePath(root), token);
+  const oneHop = await readLineage(page, initial, root, 'DerivedOutput', 2);
+  const audit = oneHop.neighbors[0].evidenceEventId;
+  const transforms = new Set(oneHop.neighbors.map(e => e.sourceId));
+  const expectedTransforms = new Set([projectionId('project:name', audit), projectionId('mask:email', audit)]);
+  check(root === projectionId('output', audit) && [...expectedTransforms].every(id => transforms.has(id)),
+    'Observed transforms did not correspond to projected name and masked email.');
+  check(transforms.size === 2 && oneHop.neighbors.every(e => e.targetId === root &&
+    e.sourceKind === 'Transformation' && e.targetKind === 'DerivedOutput' && e.relation === 'Derives' &&
+    e.evidenceEventId === audit), 'Projection did not cite the same observed event for both visible fields.');
+
+  stage = 'inspect two-hop upstream projection relationships';
+  await selectReplayOption(section, 'Direction', 'upstream');
+  await selectReplayOption(section, 'Maximum depth', '2');
+  const upstream = await readLineage(page, await clickResponse(page, openNode, 'GET', lineagePath(root,'upstream',2), 200, 'Bearer ' + token),
+    root, 'DerivedOutput', 4, 'upstream', 2);
+  const reads = upstream.neighbors.filter(e => e.relation === 'Reads');
+  const derivations = upstream.neighbors.filter(e => e.relation === 'Derives');
+  const customerResource = '88888888-8888-4888-8888-888888888888';
+  check(reads.some(e => e.sourceId === projectionId('field:name', customerResource) &&
+    e.targetId === projectionId('project:name', audit)) &&
+    reads.some(e => e.sourceId === projectionId('field:email', customerResource) &&
+    e.targetId === projectionId('mask:email', audit)),
+    'Upstream graph did not bind projected and masked fields to their corresponding transforms.');
+  check(reads.length === 2 && derivations.length === 2 && new Set(reads.map(e => e.sourceId)).size === 2 &&
+    new Set(reads.map(e => e.targetId)).size === 2 && reads.every(e => e.sourceKind === 'Field' &&
+      e.targetKind === 'Transformation' && transforms.has(e.targetId)) &&
+    upstream.neighbors.every(e => e.evidenceEventId === audit) &&
+    derivations.every(e => oneHop.neighbors.some(original => JSON.stringify(original) === JSON.stringify(e))),
+    'Upstream exploration did not preserve observed field-to-transformation-to-projection evidence.');
+
+  stage = 'follow field endpoint and inspect downstream evidence';
+  const field = reads[0].sourceId;
+  const fieldButton = section.getByRole('button', { name: 'Field ' + field, exact: true });
+  const empty = await clickResponse(page, fieldButton, 'GET', lineagePath(field,'upstream',2), 200, 'Bearer ' + token);
+  await readLineage(page, empty, field, 'Field', 0, 'upstream', 2);
+  await selectReplayOption(section, 'Direction', 'downstream');
+  const downstream = await readLineage(page, await clickResponse(page, openNode, 'GET', lineagePath(field,'downstream',2), 200, 'Bearer ' + token),
+    field, 'Field', 2, 'downstream', 2);
+  check(downstream.neighbors.some(e => JSON.stringify(e) === JSON.stringify(reads[0])) &&
+    downstream.neighbors.some(e => derivations.some(d => d.sourceId === reads[0].targetId && JSON.stringify(e) === JSON.stringify(d))),
+    'Downstream exploration did not reconstruct the same observed branch.');
+  await assertNoCustomerValues(page);
+  await assertNoPersistedCredential(page, [token]);
+
+  stage = 'deny foreign-only and absent lineage roots identically';
+  await selectReplayOption(section, 'Direction', 'both');
+  for (const missingId of [foreignLineageNode, absent]) {
+    await node.fill(missingId);
+    await clickResponse(page, openNode, 'GET', lineagePath(missingId), 404, 'Bearer ' + token);
+    await expectNotice(page, 'alert', 'Lineage node unavailable.');
+    check(await section.getByRole('table').count() === 0, 'Denied lineage request retained stale evidence.');
+    // Empty denial independently over the same real route, no browser stream inspection.
+    await apiStatus(page, lineagePath(missingId), 404, token);
+  }
+  await apiStatus(page, lineagePath(root).replace(workspace, foreignWorkspace), 403, token);
+  await apiStatus(page, lineagePath(root), 401);
+  await assertNoCustomerValues(page);
+
+  // Leave a real visible projection in the current session for the logout check.
+  stage = 'restore authorized graph before logout';
+  await node.fill(root);
+  await readLineage(page, await clickResponse(page, openNode, 'GET', lineagePath(root), 200, 'Bearer ' + token),
+    root, 'DerivedOutput', 2);
+  return root;
+}
 const fixtures = [
   { mode: 'Full', stock: 5, tail: 'replay?stock=5', steps: [
     [1, 'Pending', 0, 'Pending', 0, 5, false, false, 'Same recorded outcome'],
@@ -458,6 +652,8 @@ try {
   await logIn(page, foreignWorkspace, 403);
   stage = 'start authorized human session';
   const token = await logIn(page);
+  stage = 'default-deny customer projection before policy activation';
+  await denyBaselineCustomer(page, token);
   const evidenceIds = new Map();
   for (const fixture of fixtures) {
     stage = 'compare ' + fixture.mode + (fixture.fault ? ' ' + fixture.fault : '');
@@ -480,6 +676,7 @@ try {
   stage = 'restore private result before logout';
   await model(page, token, fixtures[0], evidenceIds);
   await policyJourney(page, token);
+  const lineageRoot = await lineageJourney(page, token);
   stage = 'revoke and clear private state';
   await clickResponse(page, operator(page).getByRole('button', { name: 'Revoke and sign out', exact: true }),
     'POST', prefix + 'session/revoke', 204, 'Bearer ' + token);
@@ -488,11 +685,13 @@ try {
   await assertNoPersistedCredential(page, [token]);
   await apiStatus(page, orderPath(), 403, token);
   await policyDenial(page, 'simulate', 403, { versionId: absent }, token);
+  await apiStatus(page, lineagePath(lineageRoot), 403, token);
+  await assertNoCustomerValues(page);
   stage = 'verify reload remains signed out';
   await page.reload();
   await expectSignedOut(page);
   await assertNoPersistedCredential(page, [token]);
-  console.log('Private operator browser journey passed real session, full/selective replay, recovery/duplicate fault, scope denial, unchanged observed evidence, visual/declarative policy save, synthetic review, confirmed activation, stale review denial, revocation and storage isolation.');
+  console.log('Private operator browser journey passed real session, full/selective replay, recovery/duplicate fault, scope denial, unchanged observed evidence, visual/declarative policy save, synthetic review, confirmed activation, stale review denial, observed projection lineage, bounded directional exploration, lineage denial, revocation and storage isolation.');
 } catch (error) {
   // Playwright errors can contain sensitive request headers or input values.
   console.error('Private operator browser journey failed at ' + stage + '. ' +
@@ -501,4 +700,5 @@ try {
 } finally {
   await browser?.close();
 }
+
 
