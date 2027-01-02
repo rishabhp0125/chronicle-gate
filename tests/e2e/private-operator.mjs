@@ -194,7 +194,10 @@ async function model(page, token, fixture, evidenceIds) {
   }
   const response = await clickResponse(page, section.getByRole('button', { name: 'Run isolated simulation', exact: true }),
     'GET', orderPath(order, fixture.tail), 200, 'Bearer ' + token);
-  const result = await response.json();
+  // Replay is a read-only simulation. Independently verify the same real
+  // request and compare exact DTO and fixture values against browser rendering,
+  // without depending on Chromium's retention of the intercepted body.
+  const result = await readOnlyMetadata(page, response, orderPath(order, fixture.tail));
   check(Object.keys(result).sort().join(',') === 'assumedStock,mode,orderId,steps' &&
     result.orderId === order && result.mode === fixture.mode && result.assumedStock === fixture.stock &&
     Array.isArray(result.steps) && result.steps.length === fixture.steps.length,
@@ -462,30 +465,29 @@ async function checkLineageResponse(response, expectedPath, token) {
   check(await request.headerValue('authorization') === 'Bearer ' + token && !await request.headerValue('cookie') &&
     !await request.headerValue('referer') && request.postData() === null, 'Unexpected lineage request scope or body.');
 }
-async function readLineage(page, response, root, kind, expectedCount, direction, depth) {
-  // Confirm the actual browser request, then independently read the same
-  // read-only metadata route. Chromium's response-body capture can be
-  // unavailable after the customer stream is deliberately canceled; no
-  // browser response is substituted or mocked. The independently retrieved
-  // exact DTO must match the rendered graph, including every evidence row.
-  const path = lineagePath(root, direction, depth);
+async function readOnlyMetadata(page, response, path) {
+  // A real browser response and independent real GET are required. The
+  // read-only DTO is compared with browser rendering; mutable requests still
+  // use their actual response body. No request interception changes or mocks.
   const authorization = await response.request().headerValue('authorization');
   check(response.url() === origin + path && response.status() === 200 &&
     /^application\/json(?:;|$)/i.test(await response.headerValue('content-type') ?? '') &&
     typeof authorization === 'string' && authorization.startsWith('Bearer '),
-    'Unexpected browser lineage metadata response.');
+    'Unexpected browser read-only metadata response.');
   const probe = await page.context().request.get(origin + path, {
     maxRedirects: 0, headers: { Authorization: authorization },
   });
-  let graph;
   try {
     check(probe.status() === 200 &&
       /\bno-store\b/i.test(probe.headers()['cache-control'] ?? '') &&
       /^application\/json(?:;|$)/i.test(probe.headers()['content-type'] ?? ''),
-      'Independent lineage metadata request did not return uncached JSON.');
-    try { graph = await probe.json(); }
-    catch { throw new JourneyError('Independent lineage metadata response was not readable JSON.'); }
+      'Independent read-only metadata request did not return uncached JSON.');
+    try { return await probe.json(); }
+    catch { throw new JourneyError('Independent read-only metadata response was not readable JSON.'); }
   } finally { await probe.dispose(); }
+}
+async function readLineage(page, response, root, kind, expectedCount, direction, depth) {
+  const graph = await readOnlyMetadata(page, response, lineagePath(root, direction, depth));
   check(Object.keys(graph).sort().join(',') === (direction ? 'depth,direction,neighbors,root,truncated' : 'neighbors,root,truncated') &&
     Object.keys(graph.root).sort().join(',') === 'kind,nodeId' && graph.root.nodeId === root && graph.root.kind === kind &&
     graph.truncated === false && Array.isArray(graph.neighbors) && graph.neighbors.length === expectedCount &&
