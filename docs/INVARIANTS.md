@@ -9,6 +9,7 @@ integrations remain with the development lead.
 | Module | Purpose |
 |---|---|
 | `services/invariant-engine` | Rules, verifier, counterexamples, bounded explorer, hard gate. No project or package references. |
+| `services/invariant-solver` | Optional bounded Z3 search over a declared numeric/state workflow. The engine does not depend on it. |
 | `services/invariant-evidence` | Read-only conversion of existing replay history, sandbox replay and policy decisions into evidence. |
 | `demo/invariant-scenarios` | Fictional refund workflow for S11 and S12, using the real `PolicyEvaluator` for role permissions. |
 
@@ -73,6 +74,60 @@ Inconclusive with the reason in `Limit`. Cancellation throws and returns no resu
 is checked before each action and during rule evaluation, but cannot interrupt a
 model's own code.
 
+## Bounded symbolic search
+
+`SymbolicSearch` looks for a run of a declared workflow that breaks a hard rule. The
+explorer tries a few listed amounts; the solver covers every whole number in a declared
+range. A `SymbolicWorkflow` has one control state, integer registers, and actions with
+ranged parameters, linear guards, linear register increases and at most one event each.
+It carries no code. **Whether it matches the real workflow is not checked**, and no
+adapter derives one from a policy.
+
+| Rule kind | Symbolic support |
+|---|---|
+| `field-bound` | Yes: integers or same-currency money |
+| `aggregate-bound` | Yes: nonnegative, single-currency amounts, grouped by subject or a constant field |
+| `state-transition` | Yes: constant state symbols |
+| All others, including `precedence` | Unsupported |
+
+| Outcome | Meaning |
+|---|---|
+| `ViolationFound` | Z3 found a run, the declared workflow accepts it step by step, **and** the ordinary verifier fails the same rule on it |
+| `NoViolationWithinBounds` | Z3 found none up to `CheckedDepth`. This relies on the encoding and on Z3; no proof is checked |
+| `Inconclusive` | Work or time limit, solver error, or a witness the verifier did not confirm |
+| `Unsupported` | Rule kind, or events that could leave the verifier unsure (missing, unknown, mistyped, mixed-currency or possibly negative amounts) |
+
+A violation comes with its shortest run, reduced to the lowest action positions and then
+the smallest values, so it does not depend on which model Z3 returns. `IsCanonical` is
+false if a limit ended that reduction. `Exercised` is false if no run reaches an event the
+rule constrains, which makes a clean result meaningless.
+
+`SymbolicAdmission` adds a search to a hard-gate result and can only add blocks. It needs
+an admissible gate, the same workspace, candidate, rule set and reviewed workflow digest,
+every hard rule supported, exercised and clean, and the required depth reached (or no
+longer run existing). A rule set with an unsupported hard rule is therefore always
+blocked here. Like the gate, it is provisional and nothing consumes it yet.
+
+Limits: depth 5 (maximum 12), 10,000,000 Z3 work units per query, and 10 seconds per
+search (maximum 60). The work limit repeats exactly for the pinned version; the time
+limit can vary by machine. Cancellation interrupts a running query, throws and returns no
+result. Z3's native memory has no separate cap while a search runs. Each search ends with
+a full garbage collection, because Z3 releases that memory only then; a host running many
+searches should account for the pause.
+
+### Dependencies
+
+| Package | Use | License | Notes |
+|---|---|---|---|
+| `FsCheck` 3.3.3 | Tests only | BSD-3-Clause | Brings `FSharp.Core` 5.0.2 |
+| `Microsoft.Z3` 4.11.2 | `invariant-solver` only | MIT | Native library, about 30 MB on Linux |
+
+Both are pinned exactly. **Do not upgrade Z3 without checking the package contents:**
+4.12.0 and 4.12.2 on NuGet contain no Linux library. Version 4.11.2 includes x64 builds
+for Linux (glibc 2.29 or later), Windows and macOS, and was exercised only on Linux x64.
+There is no ARM64 or musl (Alpine) build; loading there throws, which also yields no
+clean result.
+
 ## Hard gate
 
 `HardConstraintGate` is admissible only if every hard rule passes in every required
@@ -110,10 +165,19 @@ Proving that masking was applied needs explicit metadata from the policy engine.
 
 Tests cover S11 and S12 failing and corrected candidates, a self-approval policy
 defect that only exploration finds, malformed rules, evidence gaps, tenant mismatch,
-limits, cancellation and repeatability. Property tests use seeded in-repository
-generators and independently written oracles.
+limits, cancellation and repeatability.
 
-Not implemented: FsCheck, Z3 or other symbolic solving, liveness ("eventually")
-rules, cross-subject precedence, currency conversion, persisted rules or results,
-visual authoring, API/console integration, and use by an optimizer. No performance
-measurement or formal verification claim is made.
+FsCheck properties compare every implemented rule kind with `Oracle.cs`, a separate
+direct reading of the rules above that never calls the engine. They cover fully known
+evidence, hidden, missing and reordered evidence, arbitrary limits, foreign events,
+counterexample minimality and sanitizing, rule documents and the hard gate. The solver is
+compared with exhaustive enumeration on small random workflows, including the exact first
+witness. Seeds are fixed. A failure prints its seed and the shrunk case, and
+`INVARIANT_PROPERTY_SEED=<n>` explores other cases locally. A planted false claim checks
+that shrinking and replay work.
+
+Not implemented: symbolic precedence, tenant, uniqueness, membership, consistency or
+actor rules, checked solver proofs, liveness ("eventually") rules, cross-subject
+precedence, currency conversion, persisted rules or results, visual authoring,
+API/console integration, and use by an optimizer. No performance measurement or formal
+verification claim is made.

@@ -4,6 +4,7 @@ on:
     paths:
       - 'services/invariant-engine/**'
       - 'services/invariant-evidence/**'
+      - 'services/invariant-solver/**'
       - 'services/policy-engine/**'
       - 'services/replay-engine/**'
       - 'demo/invariant-scenarios/**'
@@ -15,6 +16,7 @@ on:
     paths:
       - 'services/invariant-engine/**'
       - 'services/invariant-evidence/**'
+      - 'services/invariant-solver/**'
       - 'services/policy-engine/**'
       - 'services/replay-engine/**'
       - 'demo/invariant-scenarios/**'
@@ -33,5 +35,5 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Test rules, counterexamples, bounded exploration, hard gate and S11/S12 scenarios
+      - name: Test rules, counterexamples, exploration, hard gate, FsCheck properties, bounded Z3 search and S11/S12 scenarios
         run: dotnet test tests/unit/ChronicleGate.Invariants.Tests/ChronicleGate.Invariants.Tests.csproj -c Release --logger 'console;verbosity=detailed'
