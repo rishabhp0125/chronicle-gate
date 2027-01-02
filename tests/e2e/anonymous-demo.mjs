@@ -192,7 +192,40 @@ async function verifyExport(page, fixture, runId, scope) {
   }
 }
 
-async function runScenario(page, fixture, scope) {
+async function assertAdvanceBlocked(page, name) {
+  const button = controls(page).getByRole('button', { name, exact: true });
+  check(await button.count() === 0 || !(await button.isEnabled()),
+    'Guided progression was available before a saved-run verification.');
+}
+
+async function assertOpenSandbox(page) {
+  const section = controls(page);
+  check(await section.getByRole('heading', { name: 'Guided walkthrough', exact: true }).count() === 0,
+    'Guided progress appeared in open sandbox.');
+  for (const fixture of scenarios) {
+    check(await section.getByRole('button', { name: fixture.label, exact: true }).isVisible(),
+      'Open sandbox did not expose every registered scenario.');
+  }
+  await section.getByRole('button', { name: 'Start guided walkthrough', exact: true }).waitFor();
+}
+
+async function startGuided(page) {
+  await controls(page).getByRole('button', { name: 'Start guided walkthrough', exact: true }).click();
+  await controls(page).getByRole('heading', { name: 'Guided walkthrough', exact: true }).waitFor();
+}
+
+async function assertGuidedStep(page, index, advance) {
+  const section = controls(page);
+  await section.getByText('Scenario ' + (index + 1) + ' of ' + scenarios.length, { exact: true }).waitFor();
+  for (const [i, fixture] of scenarios.entries()) {
+    const candidate = section.getByRole('button', { name: fixture.label, exact: true });
+    check(i === index ? await candidate.isVisible() : await candidate.count() === 0 || !(await candidate.isVisible()),
+      'Guided walkthrough displayed an incorrect scenario control.');
+  }
+  await assertAdvanceBlocked(page, advance);
+}
+
+async function runScenario(page, fixture, scope, advance = null) {
   await clickAndWait(page, fixture.label, 'POST', scenarioPath + fixture.slug, 200);
   await expectStatus(page, 'Scenario completed. All checks passed.');
   await assertNoDisplayedProof(page);
@@ -216,8 +249,14 @@ async function runScenario(page, fixture, scope) {
   const trace = page.getByRole('region', { name: 'Observed in-process execution trace', exact: true });
   await trace.getByText('registered-scenario', { exact: true }).waitFor();
   await trace.getByText(fixture.slug === 'duplicate-order' || fixture.slug === 'payment-outage' ? 'order-fixture' : 'policy-fixture', { exact: true }).waitFor();
+  if (advance) await assertAdvanceBlocked(page, advance);
   await clickAndWait(page, 'Verify saved run', 'GET', '/api/demo/anonymous/runs/' + runId, 200);
   await expectStatus(page, 'Saved run verified.');
+  if (advance) {
+    const button = controls(page).getByRole('button', { name: advance, exact: true });
+    await button.waitFor();
+    check(await button.isEnabled(), 'Saved-run verification did not unlock guided progression.');
+  }
   await assertNoDisplayedProof(page);
   await verifyExport(page, fixture, runId, scope);
   return runId;
@@ -229,8 +268,10 @@ async function end(page) {
   const section = controls(page);
   await section.getByRole('button', { name: 'Start demo session', exact: true }).waitFor();
   check(await section.getByRole('heading', { name: 'Synthetic scenarios', exact: true }).count() === 0 &&
+        await section.getByRole('heading', { name: 'Guided walkthrough', exact: true }).count() === 0 &&
+        await section.getByRole('button', { name: 'Start guided walkthrough', exact: true }).count() === 0 &&
         await section.getByText('Session ID', { exact: true }).count() === 0,
-  'Revocation did not clear the displayed scope and scenarios.');
+  'Revocation did not clear displayed scope, scenarios and guided progress.');
   await assertNoDisplayedProof(page);
 }
 
@@ -255,13 +296,40 @@ try {
   await verify(firstPage, first);
   await verify(secondPage, second);
 
+  stage = 'open sandbox before starting guided walkthrough';
+  await assertOpenSandbox(firstPage);
+  await assertOpenSandbox(secondPage);
+  const submitted = [];
+  firstPage.on('request', request => {
+    const url = new URL(request.url());
+    if (url.origin === origin && url.pathname.startsWith(scenarioPath) && request.method() === 'POST') {
+      submitted.push(url.pathname.slice(scenarioPath.length));
+    }
+  });
+  await startGuided(firstPage);
   const runIds = new Set();
-  for (const fixture of scenarios) {
-    stage = 'run ' + fixture.label;
-    const runId = await runScenario(firstPage, fixture, first);
+  for (const [index, fixture] of scenarios.entries()) {
+    stage = 'guided walkthrough: ' + fixture.label;
+    const advance = index === scenarios.length - 1 ? 'Finish walkthrough' : 'Next scenario';
+    await assertGuidedStep(firstPage, index, advance);
+    check(submitted.length === index, 'Guided navigation automatically submitted a scenario.');
+    const runId = await runScenario(firstPage, fixture, first, advance);
     check(!runIds.has(runId), 'The gateway repeated a scenario run ID.');
     runIds.add(runId);
+    check(submitted.length === index + 1 && submitted[index] === fixture.slug,
+      'Guided walkthrough did not submit exactly the selected scenario.');
+    await controls(firstPage).getByRole('button', { name: advance, exact: true }).click();
   }
+  stage = 'finish walkthrough, return to sandbox and restart guidance';
+  await controls(firstPage).getByText('Guided walkthrough complete', { exact: true }).waitFor();
+  await controls(firstPage).getByRole('button', { name: 'Return to open sandbox', exact: true }).click();
+  await assertOpenSandbox(firstPage);
+  await startGuided(firstPage);
+  await assertGuidedStep(firstPage, 0, 'Next scenario');
+  check(submitted.length === scenarios.length, 'Guided navigation submitted an additional scenario.');
+  await assertScope(firstPage, first);
+  await assertNoDisplayedProof(firstPage);
+  await assertOpenSandbox(secondPage);
 
   stage = 'check that scenario results stay in the originating page';
   await assertScope(secondPage, second);
@@ -286,12 +354,16 @@ try {
   await anotherPage.goto(origin + '/');
   await controls(anotherPage).getByRole('button', { name: 'Start demo session', exact: true }).waitFor();
   await assertNoDisplayedProof(anotherPage);
+  await startGuided(secondPage);
+  await assertGuidedStep(secondPage, 0, 'Next scenario');
   // Reload discards this active session's local proof. Its server lease expires with normal TTL.
   await secondPage.reload();
   await controls(secondPage).getByRole('button', { name: 'Start demo session', exact: true }).waitFor();
+  check(await controls(secondPage).getByRole('heading', { name: 'Guided walkthrough', exact: true }).count() === 0,
+    'Guided progress survived reload.');
   await assertNoDisplayedProof(secondPage);
 
-  console.log('Anonymous browser journey passed all six registered scenarios and observed trace/saved-run verification, verified JSON downloads, session isolation, revocation and reload.');
+  console.log('Anonymous browser journey passed all six guided registered scenarios, saved-run gated progression, independent open sandbox, observed trace/saved-run verification, verified JSON downloads, session isolation, revocation and reload.');
 } catch (error) {
   // Playwright errors can include actual locator contents, URLs and request details.
   const detail = error instanceof JourneyError ? error.message : 'Browser operation failed or timed out.';
