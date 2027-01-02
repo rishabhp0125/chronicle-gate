@@ -463,11 +463,29 @@ async function checkLineageResponse(response, expectedPath, token) {
     !await request.headerValue('referer') && request.postData() === null, 'Unexpected lineage request scope or body.');
 }
 async function readLineage(page, response, root, kind, expectedCount, direction, depth) {
-  // Verify the exact DTO, not only what the console claims; unknown fields or
-  // raw data must not silently pass. Only synthetic UUIDs enter these checks.
+  // Confirm the actual browser request, then independently read the same
+  // read-only metadata route. Chromium's response-body capture can be
+  // unavailable after the customer stream is deliberately canceled; no
+  // browser response is substituted or mocked. The independently retrieved
+  // exact DTO must match the rendered graph, including every evidence row.
+  const path = lineagePath(root, direction, depth);
+  const authorization = await response.request().headerValue('authorization');
+  check(response.url() === origin + path && response.status() === 200 &&
+    /^application\/json(?:;|$)/i.test(await response.headerValue('content-type') ?? '') &&
+    typeof authorization === 'string' && authorization.startsWith('Bearer '),
+    'Unexpected browser lineage metadata response.');
+  const probe = await page.context().request.get(origin + path, {
+    maxRedirects: 0, headers: { Authorization: authorization },
+  });
   let graph;
-  try { graph = await response.json(); }
-  catch { throw new JourneyError('Lineage response was not readable JSON.'); }
+  try {
+    check(probe.status() === 200 &&
+      /\bno-store\b/i.test(probe.headers()['cache-control'] ?? '') &&
+      /^application\/json(?:;|$)/i.test(probe.headers()['content-type'] ?? ''),
+      'Independent lineage metadata request did not return uncached JSON.');
+    try { graph = await probe.json(); }
+    catch { throw new JourneyError('Independent lineage metadata response was not readable JSON.'); }
+  } finally { await probe.dispose(); }
   check(Object.keys(graph).sort().join(',') === (direction ? 'depth,direction,neighbors,root,truncated' : 'neighbors,root,truncated') &&
     Object.keys(graph.root).sort().join(',') === 'kind,nodeId' && graph.root.nodeId === root && graph.root.kind === kind &&
     graph.truncated === false && Array.isArray(graph.neighbors) && graph.neighbors.length === expectedCount &&
