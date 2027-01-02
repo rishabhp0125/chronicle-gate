@@ -187,6 +187,52 @@ async function verifyExport(page, fixture, runId, scope) {
       result.executionTrace.spans[1].causationId === result.executionTrace.spans[0].eventId,
       'Export omitted or misrepresented observed local trace.');
     await assertNoDisplayedProof(page);
+    return result;
+  } finally {
+    await download.delete();
+  }
+}
+
+async function verifyMetricsExport(page, runId, scope, result) {
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    clickAndWait(page, 'Download verified metrics CSV', 'GET', '/api/demo/anonymous/runs/' + runId, 200),
+  ]);
+  try {
+    check(download.suggestedFilename() === 'chronicle-gate-metrics.csv', 'Unexpected metrics filename.');
+    const stream = await download.createReadStream();
+    check(stream !== null, 'Verified metrics export did not produce a readable download.');
+    let size = 0;
+    const chunks = [];
+    for await (const chunk of stream) {
+      size += chunk.length;
+      check(size <= 1024, 'Metrics export exceeded the small aggregate bound.');
+      chunks.push(chunk);
+    }
+    const content = Buffer.concat(chunks).toString('utf8');
+    check(!content.includes(scope.session) && !content.includes(scope.workspace) && !content.includes(runId) &&
+      !/ChronicleGateAnonymous|[\da-f]{64}|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i.test(content),
+      'Private identifiers or proof found in metrics export.');
+    // Derive the expected row values from the independently verified saved JSON;
+    // the journey exercises the real GET twice, with no request mocks.
+    const passed = result.checks.filter(check => check.passed).length;
+    const rows = [
+      ['metric', 'value'], ['checks_total', result.checks.length], ['checks_passed', passed],
+      ['checks_failed', result.checks.length - passed], ['observations_total', result.observations.length],
+    ];
+    const count = key => result.observations.filter(item => item[key] === true).length;
+    if (result.kind === 'policy') {
+      rows.push(['decisions_allowed', count('allowed')], ['decisions_denied', result.observations.length - count('allowed')]);
+    } else {
+      rows.push(['duplicate_ignored_steps', count('duplicateIgnored')], ['fault_applied_steps', count('faultApplied')],
+        ['terminal_skipped_steps', count('skippedAfterTerminal')]);
+    }
+    rows.push(['recorded_root_elapsed_microseconds', result.executionTrace.spans[0].elapsedMicroseconds],
+      ['recorded_fixture_elapsed_microseconds', result.executionTrace.spans[1].elapsedMicroseconds]);
+    check(content === rows.map(row => row.join(',')).join('\r\n') + '\r\n',
+      'Exported metrics did not match the verified saved result and fixed CSV schema.');
+    await expectStatus(page, 'Verified metrics CSV download started.');
+    await assertNoDisplayedProof(page);
   } finally {
     await download.delete();
   }
@@ -258,7 +304,8 @@ async function runScenario(page, fixture, scope, advance = null) {
     check(await button.isEnabled(), 'Saved-run verification did not unlock guided progression.');
   }
   await assertNoDisplayedProof(page);
-  await verifyExport(page, fixture, runId, scope);
+  const verified = await verifyExport(page, fixture, runId, scope);
+  await verifyMetricsExport(page, runId, scope, verified);
   return runId;
 }
 
@@ -335,7 +382,8 @@ try {
   await assertScope(secondPage, second);
   check(await controls(secondPage).getByRole('heading', { name: / results$/ }).count() === 0,
     'The other browser context displayed a scenario result.');
-  check(await controls(secondPage).getByRole('button', { name: 'Download verified run JSON', exact: true }).count() === 0,
+  check(await controls(secondPage).getByRole('button', { name: 'Download verified run JSON', exact: true }).count() === 0 &&
+    await controls(secondPage).getByRole('button', { name: 'Download verified metrics CSV', exact: true }).count() === 0,
     'An unrelated browser context exposed an export action.');
 
   stage = 'revoke the first session';
@@ -363,7 +411,7 @@ try {
     'Guided progress survived reload.');
   await assertNoDisplayedProof(secondPage);
 
-  console.log('Anonymous browser journey passed all six guided registered scenarios, saved-run gated progression, independent open sandbox, observed trace/saved-run verification, verified JSON downloads, session isolation, revocation and reload.');
+  console.log('Anonymous browser journey passed all six guided registered scenarios, saved-run gated progression, independent open sandbox, observed trace/saved-run verification, verified JSON and CSV metrics downloads, session isolation, revocation and reload.');
 } catch (error) {
   // Playwright errors can include actual locator contents, URLs and request details.
   const detail = error instanceof JourneyError ? error.message : 'Browser operation failed or timed out.';
@@ -372,3 +420,4 @@ try {
 } finally {
   await browser?.close();
 }
+
