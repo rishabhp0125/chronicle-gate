@@ -354,15 +354,57 @@ export class AnonymousDemoClient {
     const saved = await this.#readMatchingSavedRun(displayed, signal);
     this.#assertCurrentSession(session, signal);
     const json = JSON.stringify({ format: 'chronicle-gate-anonymous-run/v1', result: saved });
-    const lowerCaseJson = json.toLowerCase();
-    const secret = session.proof.slice(-64).toLowerCase();
-    if (new TextEncoder().encode(json).byteLength > maxExportBytes ||
-        lowerCaseJson.includes('chroniclegateanonymous') ||
-        lowerCaseJson.includes(session.scope.sessionId.toLowerCase()) ||
-        lowerCaseJson.includes(session.scope.workspaceId.toLowerCase()) || lowerCaseJson.includes(secret)) {
+    this.#assertSafeExport(session, json);
+    return { filename: `chronicle-gate-run-${saved.runId}.json`, json };
+  }
+
+  async exportVerifiedMetrics(displayed: DemoScenarioResult, signal: AbortSignal): Promise<{ filename: string; csv: string }> {
+    const session = this.#activeSession();
+    const saved = await this.#readMatchingSavedRun(displayed, signal);
+    this.#assertCurrentSession(session, signal);
+    // Apply the same privacy gate even to normalized fields omitted from CSV.
+    this.#assertSafeExport(session, JSON.stringify({ format: 'chronicle-gate-anonymous-run/v1', result: saved }));
+    const passed = saved.checks.filter(check => check.passed).length;
+    const rows: [string, number][] = [
+      ['checks_total', saved.checks.length],
+      ['checks_passed', passed],
+      ['checks_failed', saved.checks.length - passed],
+      ['observations_total', saved.observations.length],
+    ];
+    if (saved.kind === 'policy') {
+      const allowed = saved.observations.filter(item => item.allowed).length;
+      rows.push(['decisions_allowed', allowed], ['decisions_denied', saved.observations.length - allowed]);
+    } else {
+      rows.push(
+        ['duplicate_ignored_steps', saved.observations.filter(item => item.duplicateIgnored).length],
+        ['fault_applied_steps', saved.observations.filter(item => item.faultApplied).length],
+        ['terminal_skipped_steps', saved.observations.filter(item => item.skippedAfterTerminal).length],
+      );
+    }
+    if (saved.executionTrace) {
+      rows.push(
+        ['recorded_root_elapsed_microseconds', saved.executionTrace.spans[0].elapsedMicroseconds],
+        ['recorded_fixture_elapsed_microseconds', saved.executionTrace.spans[1].elapsedMicroseconds],
+      );
+    }
+    if (rows.some(([, value]) => !isNonnegativeInteger(value))) {
       throw new AnonymousDemoError('invalid-scenario');
     }
-    return { filename: `chronicle-gate-run-${saved.runId}.json`, json };
+    // Only fixed metric names and nonnegative integer values enter CSV cells.
+    const csv = ['metric,value', ...rows.map(([metric, value]) => `${metric},${value}`)].join('\r\n') + '\r\n';
+    this.#assertSafeExport(session, csv);
+    return { filename: 'chronicle-gate-metrics.csv', csv };
+  }
+
+  #assertSafeExport(session: DemoSession, content: string): void {
+    const lowerCaseContent = content.toLowerCase();
+    const secret = session.proof.slice(-64).toLowerCase();
+    if (new TextEncoder().encode(content).byteLength > maxExportBytes ||
+        lowerCaseContent.includes('chroniclegateanonymous') ||
+        lowerCaseContent.includes(session.scope.sessionId.toLowerCase()) ||
+        lowerCaseContent.includes(session.scope.workspaceId.toLowerCase()) || lowerCaseContent.includes(secret)) {
+      throw new AnonymousDemoError('invalid-scenario');
+    }
   }
 
   async #readMatchingSavedRun(displayed: DemoScenarioResult, signal: AbortSignal): Promise<DemoScenarioResult> {
@@ -440,3 +482,4 @@ export class AnonymousDemoClient {
     throw new AnonymousDemoError('unavailable');
   }
 }
+

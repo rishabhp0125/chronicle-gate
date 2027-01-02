@@ -4,7 +4,7 @@ import {
   type DemoScenarioResult, type DemoScenarioSlug, type DemoScope,
 } from './anonymousDemo.ts';
 
-type Operation = 'start' | 'verify' | 'verify-run' | 'download-run' | 'end' | DemoScenarioSlug;
+type Operation = 'start' | 'verify' | 'verify-run' | 'download-run' | 'download-metrics' | 'end' | DemoScenarioSlug;
 type Notice = { text: string; error?: boolean };
 
 const guidedDescriptions: Record<DemoScenarioSlug, string> = {
@@ -230,21 +230,27 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
           if (guidedScenario?.slug === result.scenario && result.passed) setVerifiedRunId(result.runId);
           setNotice({ text: 'Saved run verified.' });
         }
-      } else if (operation === 'download-run') {
+      } else if (operation === 'download-run' || operation === 'download-metrics') {
         if (!result || !scope) return;
-        const { filename, json } = await client.exportVerifiedRun(result, signal);
+        const metrics = operation === 'download-metrics';
+        const download = metrics
+          ? await client.exportVerifiedMetrics(result, signal)
+          : await client.exportVerifiedRun(result, signal);
         if (request.current !== controller || signal.aborted) return;
         if (Date.now() >= scope.expiresAt) {
           client.forget();
           throw new AnonymousDemoError('inactive');
         }
         const link = document.createElement('a');
-        const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+        const url = URL.createObjectURL(new Blob(
+          ['csv' in download ? download.csv : download.json],
+          { type: metrics ? 'text/csv;charset=utf-8' : 'application/json' },
+        ));
         try {
           link.href = url;
-          link.download = filename;
+          link.download = download.filename;
           link.click();
-          setNotice({ text: 'Verified run JSON download started.' });
+          setNotice({ text: metrics ? 'Verified metrics CSV download started.' : 'Verified run JSON download started.' });
         } finally {
           window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
@@ -342,6 +348,9 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
                 <button type="button" disabled={pending !== null} onClick={() => void run('download-run')}>
                   {pending === 'download-run' ? 'Verifying for download…' : 'Download verified run JSON'}
                 </button>
+                <button type="button" disabled={pending !== null} onClick={() => void run('download-metrics')}>
+                  {pending === 'download-metrics' ? 'Verifying metrics…' : 'Download verified metrics CSV'}
+                </button>
               </div>
             </>}
             {canAdvance && (
@@ -361,3 +370,4 @@ export function AnonymousDemoControls({ origin }: { origin: string }) {
     </section>
   );
 }
+

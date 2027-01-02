@@ -608,3 +608,72 @@ test('default transport invokes browser-style fetch with the global receiver', a
     globalThis.fetch = original;
   }
 });
+
+
+test('exports fixed numeric policy and order metrics from a fresh authorized saved run', async () => {
+  const cases = [
+    ['cross-tenant-attempt', { ...policyResult, executionTrace }, [
+      'checks_total,1', 'checks_passed,1', 'checks_failed,0', 'observations_total,1',
+      'decisions_allowed,0', 'decisions_denied,1',
+      'recorded_root_elapsed_microseconds,120', 'recorded_fixture_elapsed_microseconds,82',
+    ]],
+    ['duplicate-order', { ...orderResult, checks: [{ ...orderResult.checks[0], passed: false }], passed: false }, [
+      'checks_total,1', 'checks_passed,0', 'checks_failed,1', 'observations_total,3',
+      'duplicate_ignored_steps,3', 'fault_applied_steps,0', 'terminal_skipped_steps,0',
+    ]],
+  ] as const;
+  for (const [slug, payload, rows] of cases) {
+    const { client, requests } = mockClient(Response.json(issued, { status: 201 }),
+      Response.json(payload), Response.json({ ...payload, ...issued, proof, ignored: '=SUM(1,2)' }));
+    await client.start(signal());
+    const displayed = await client.runScenario(slug, signal());
+    const { filename, csv } = await client.exportVerifiedMetrics(displayed, signal());
+    assert.equal(filename, 'chronicle-gate-metrics.csv');
+    assert.equal(csv, ['metric,value', ...rows].join('\r\n') + '\r\n');
+    assert.ok(Buffer.byteLength(csv) <= 1024);
+    for (const value of [secret, proof, runId, scopeResponse.sessionId, scopeResponse.workspaceId, '=SUM']) {
+      assert.equal(csv.includes(value), false);
+    }
+    assert.equal(requests.length, 3);
+    assert.equal(requests[2].url, origin + runsPath + runId);
+    assert.equal(requests[2].init?.method, 'GET');
+    assert.deepEqual([...new Headers(requests[2].init?.headers)], [['authorization', proof]]);
+    assert.equal(requests[2].init?.cache, 'no-store');
+  }
+});
+
+test('metrics export fails closed on changed, unauthorized or privacy-invalid saved results', async () => {
+  const { client, requests } = mockClient(Response.json(issued, { status: 201 }), Response.json(policyResult),
+    Response.json({ ...policyResult, checks: [{ name: 'changed-check', passed: true }] }),
+    new Response(null, { status: 403 }));
+  await client.start(signal());
+  const displayed = await client.runScenario('cross-tenant-attempt', signal());
+  await assert.rejects(client.exportVerifiedMetrics(displayed, signal()), hasCode('run-mismatch'));
+  await assert.rejects(client.exportVerifiedMetrics(displayed, signal()), hasCode('inactive'));
+  await assert.rejects(client.exportVerifiedMetrics(displayed, signal()), hasCode('inactive'));
+  assert.equal(requests.length, 4);
+  const spoofed = { ...policyResult, observations: [{ ...policyObservation, policyVersion: scopeResponse.workspaceId }] };
+  const other = mockClient(Response.json(issued, { status: 201 }), Response.json(spoofed), Response.json(spoofed));
+  await other.client.start(signal());
+  const spoofedDisplay = await other.client.runScenario('cross-tenant-attempt', signal());
+  await assert.rejects(other.client.exportVerifiedMetrics(spoofedDisplay, signal()), hasCode('invalid-scenario'));
+});
+
+test('discards metrics export when aborted, forgotten or expired during verification', async () => {
+  for (const [interrupt, code] of [['abort', 'cancelled'], ['forget', 'cancelled'], ['expire', 'inactive']] as const) {
+    const controller = new AbortController();
+    let current = now;
+    const client = new AnonymousDemoClient(origin, async input => {
+      if (String(input) === origin + path) return Response.json(issued, { status: 201 });
+      if (String(input) === origin + runsPath + runId) {
+        if (interrupt === 'abort') controller.abort();
+        else if (interrupt === 'forget') client.forget();
+        else current = Date.parse(scopeResponse.expiresAt);
+      }
+      return Response.json(orderResult);
+    }, () => current);
+    await client.start(signal());
+    const displayed = await client.runScenario('duplicate-order', signal());
+    await assert.rejects(client.exportVerifiedMetrics(displayed, controller.signal), hasCode(code));
+  }
+});

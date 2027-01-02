@@ -214,11 +214,23 @@ observations and checks, optional observed local trace), never raw response
 fields, session/workspace identifiers or credentials. File names contain only
 the run ID. The downloaded file is under the user's control; it is not a
 shareable investigation link or distributed trace. Legacy results without
-trace evidence must not claim it. Full reporting/CSV, authenticated exports,
+trace evidence must not claim it. Full reporting, authenticated exports,
 distributed tracing and public deployment acceptance remain outstanding.
+
+The same explicit saved-run verification and privacy gate supports
+`chronicle-gate-metrics.csv`, an identifier-free aggregate download. Its fixed
+`metric,value` schema contains check totals/passed/failed, observation totals,
+and either allowed/denied policy decisions or duplicate-ignored, fault-applied
+and terminal-skipped order steps. When a validated recorded trace exists, the
+two recorded root and fixture elapsed durations are included in microseconds;
+these are observed saved-run durations, not simulated impact estimates. Legacy
+runs omit elapsed rows. All values are nonnegative integers and metric names
+are fixed, with no user text, formulas, identifiers or credentials. This
+single-run local export does not establish full reporting or public acceptance.
 
 ## Guided original-scenario walkthrough (CG-17)
 
 The anonymous console defaults to open sandbox mode. After session admission, users can start a guided walkthrough of the six registered original scenarios in order. Each step uses the existing proof-scoped scenario POST and saved-run verification GET; advancing requires a passing result and successful saved-run verification for that exact run. No scenario is started automatically, no additional authority is granted, and all admission/action/request limits remain unchanged. Returning to the open sandbox clears guided progress and the displayed result without changing server authority. End, expiry, invalid session, page hide and reload clear the local progress and displayed scope. No proof or progress is persisted in browser storage.
 
 The disposable browser acceptance exercises all six real fixture outcomes, traces, verification and exports in guided order, checks explicit progression controls and independent open sandbox, and retains revocation/reload checks. Actual passing CI at the candidate commit is required; this walkthrough is not proof of public deployment or six-engine 2.0 acceptance.
+
